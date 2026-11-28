@@ -24,6 +24,8 @@ func (p PortfolioObjective) String() string {
 		return "TargetReturn"
 	case MaximumSharpe:
 		return "MaximumSharpe"
+	case MaximumUtility:
+		return "MaximumUtility"
 	}
 	return fmt.Sprintf("PortfolioObjective(%d)", int(p))
 }

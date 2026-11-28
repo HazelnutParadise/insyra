@@ -310,6 +310,12 @@ Code traps that have already cost a fix once. Each line is the condition, then w
 
 Out-of-scope issues discovered during development, waiting for a decision. Delete an entry once it is resolved.
 
+### [2026-11-29] — the rebalancing constraints reach neither MaximumSharpe nor the CLI
+- **Where**: `quant/portfolio_rebalance.go` `resolveRebalance`; `internal/dsl/commands/quant.go`, the `quant portfolio` command
+- **What**: #708 added costs, turnover, net, gross, long and short exposure and linear equalities to `OptimizePortfolio`. `MaximumSharpe` refuses them with an error, and the CLI command sets none of them. Linear inequalities other than those caps (a sector cap) are not expressible either.
+- **Suggestion**: `MaximumSharpe` under linear constraints is the homogenised problem of Cornuéjols and Tütüncü (*Optimization Methods in Finance*), which the interior-point solver can take; it is undefined at `NetExposure` 0, so refuse that case. The CLI needs flags for each field. An `Inequalities` field (A w ≤ b) would be additive.
+- **Status**: pending
+
 ### [2026-11-07] — the cross-entropy kernels still run each array in one launch
 - **Where**: `accel/internal/wgpu/softmax_ce.go`, `accel/internal/wgpu/soft_ce.go`
 - **What**: Windows resets a GPU whose dispatch runs about two seconds. `accel-split-elementwise-launches` split the elementwise resident kernels in `resident_kernels.go` into bounded launches after a GT 1030 lost the device on a 16.8-million-element `tanh`, but the cross-entropy kernels were left whole: their per-element kernels (`rounded-ce-exp`, `rounded-soft-u`, the distillation ones) run the fixed-point exp or log over `rows × classes` in one launch, and their per-row kernels loop over every class in one invocation. On the M3 the fixed-point `exp` takes 1.40 s for 2^24 elements, so a batch of 1,024 rows over a 16,000-class vocabulary is already near the limit on a card a few times slower. Not measured on a large vocabulary.
