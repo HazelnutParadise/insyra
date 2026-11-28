@@ -120,6 +120,14 @@ func resolveRebalance(label string, n int, cfg PortfolioConfig, frontier bool) (
 	if err := checkFinite(label, "RiskAversion", cfg.RiskAversion); err != nil {
 		return spec, err
 	}
+	if err := checkFinite(label, "RiskFreeRate", cfg.RiskFreeRate); err != nil {
+		return spec, err
+	}
+	if !frontier && cfg.Objective == TargetReturn {
+		if err := checkFinite(label, "TargetReturn", cfg.TargetReturn); err != nil {
+			return spec, err
+		}
+	}
 
 	utility := cfg.Objective == MaximumUtility && !frontier
 	switch {
@@ -243,6 +251,7 @@ type generalProblem struct {
 	maxIterations int
 	iterations    int
 	converged     bool
+	target        *float64 // the target-return equality of the solve in progress
 }
 
 // generalObjective selects what one solve minimises.
@@ -253,6 +262,7 @@ const (
 	maximiseUtility
 	minimiseReturn
 	maximiseReturn
+	findFeasible // no objective: only the constraints
 )
 
 func newGeneralProblem(label string, base *portfolioProblem, spec rebalanceSpec, cfg PortfolioConfig) *generalProblem {
@@ -376,11 +386,16 @@ func (g *generalProblem) build(objective generalObjective, target *float64) (*in
 	}
 
 	rows := []LinearConstraint{{Coefficients: ones(n), Value: spec.net}}
+	names := []string{"NetExposure"}
 	if target != nil {
 		rows = append(rows, LinearConstraint{Coefficients: p.mean, Value: *target})
+		names = append(names, "TargetReturn")
 	}
-	rows = append(rows, spec.equalities...)
-	A, b, err := independentRows(g.label, rows)
+	for k, row := range spec.equalities {
+		rows = append(rows, row)
+		names = append(names, fmt.Sprintf("Equalities[%d]", k))
+	}
+	A, b, err := independentRows(g.label, rows, names)
 	if err != nil {
 		return nil, err
 	}
@@ -411,7 +426,8 @@ func scaledMatrix(m [][]float64, factor float64) [][]float64 {
 // the ones the earlier rows already imply, such as an industry-neutral set
 // that covers every asset together with NetExposure 0. A row the earlier ones
 // contradict is an error.
-func independentRows(label string, rows []LinearConstraint) ([]qpRow, []float64, error) {
+// names[r] says where row r came from, for the error messages.
+func independentRows(label string, rows []LinearConstraint, names []string) ([]qpRow, []float64, error) {
 	var kept [][]float64 // orthonormal basis of the kept rows
 	var basisB []float64 // the right-hand side carried along with the basis
 	var A []qpRow
@@ -420,7 +436,7 @@ func independentRows(label string, rows []LinearConstraint) ([]qpRow, []float64,
 		scale := maxAbs(row.Coefficients)
 		if scale == 0 {
 			if row.Value != 0 {
-				return nil, nil, fmt.Errorf("%s: Equalities row %d has all coefficients 0 but Value %g", label, r-1, row.Value)
+				return nil, nil, fmt.Errorf("%s: %s has all coefficients 0 but Value %g", label, names[r], row.Value)
 			}
 			continue
 		}
@@ -441,7 +457,7 @@ func independentRows(label string, rows []LinearConstraint) ([]qpRow, []float64,
 		norm := math.Sqrt(dotFloat(residual, residual))
 		if norm <= 1e-10 {
 			if math.Abs(residualB) > 1e-9*math.Max(1, math.Abs(value)) {
-				return nil, nil, fmt.Errorf("%s: the equality constraints contradict each other (%s)", label, equalityName(r))
+				return nil, nil, fmt.Errorf("%s: %s contradicts the equality constraints before it", label, names[r])
 			}
 			continue
 		}
@@ -464,33 +480,58 @@ func independentRows(label string, rows []LinearConstraint) ([]qpRow, []float64,
 	return A, b, nil
 }
 
-// equalityName names row r of the list independentRows receives, whose first
-// row is NetExposure and second, when present, the target return.
-func equalityName(r int) string {
-	if r == 0 {
-		return "NetExposure"
-	}
-	return fmt.Sprintf("constraint %d after NetExposure", r)
-}
-
 // run solves one problem and folds its iteration count and convergence into g.
 func (g *generalProblem) run(objective generalObjective, target *float64) ([]float64, error) {
+	return g.runWith(objective, target, g.maxIterations)
+}
+
+func (g *generalProblem) runWith(objective generalObjective, target *float64, maxIterations int) ([]float64, error) {
+	g.target = target
 	qp, err := g.build(objective, target)
 	if err != nil {
 		return nil, err
 	}
-	result, err := qp.solve(g.tolerance, g.maxIterations)
+	result, err := qp.solve(g.tolerance, maxIterations)
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", g.label, err)
 	}
 	g.iterations += result.iterations
 	if !result.converged {
-		if result.primalResidual > 1e-6 {
-			return nil, fmt.Errorf("%s: no portfolio meets every constraint together (the closest the solver came violates one by %.3g)", g.label, result.primalResidual)
+		// Stopping short is not evidence that no portfolio exists, and a
+		// small violation is not evidence that one does. A dedicated
+		// feasibility solve with its own budget decides.
+		feasible, err := g.feasible()
+		if err != nil {
+			return nil, err
+		}
+		if !feasible {
+			return nil, fmt.Errorf("%s: no portfolio meets every constraint together", g.label)
 		}
 		g.converged = false
 	}
 	return result.x[:len(g.base.mean)], nil
+}
+
+// internalIterations is the budget of the solves the caller did not ask for
+// (the feasibility check and the attainable-range linear programs), so a
+// small MaxIterations limits only the answer, not the checks around it.
+const internalIterations = 200
+
+// feasible reports whether some portfolio meets every constraint: the same
+// constraints with nothing to minimise, solved to the default tolerance. An
+// infeasible-start interior-point method converges on a feasible problem and
+// cannot on an infeasible one, whose residual stays at the size of the
+// infeasibility.
+func (g *generalProblem) feasible() (bool, error) {
+	qp, err := g.build(findFeasible, g.target)
+	if err != nil {
+		return false, err
+	}
+	result, err := qp.solve(1e-10, internalIterations)
+	if err != nil {
+		return false, fmt.Errorf("%s: %w", g.label, err)
+	}
+	return result.converged, nil
 }
 
 // returnRange is the lowest and highest mu'w under every constraint, each a
@@ -499,11 +540,12 @@ func (g *generalProblem) returnRange() (float64, float64, error) {
 	if maxAbs(g.base.mean) == 0 {
 		return 0, 0, nil
 	}
-	low, err := g.run(minimiseReturn, nil)
+	budget := max(g.maxIterations, internalIterations)
+	low, err := g.runWith(minimiseReturn, nil, budget)
 	if err != nil {
 		return 0, 0, err
 	}
-	high, err := g.run(maximiseReturn, nil)
+	high, err := g.runWith(maximiseReturn, nil, budget)
 	if err != nil {
 		return 0, 0, err
 	}

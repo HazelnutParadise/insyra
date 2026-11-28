@@ -57,3 +57,25 @@ Problems that use the rebalancing fields SHALL be solved by an interior-point me
 #### Scenario: Every constraint at once
 - **WHEN** 30 random problems with a cost, turnover, budget, every exposure cap and a factor equality are compared with cvxpy (opt-in)
 - **THEN** every utility agrees within 1e-8
+
+### Requirement: MaximumSharpe and the frontier refuse what they cannot use
+`MaximumSharpe` SHALL refuse `MaxTurnover`, a `NetExposure` other than 1, the exposure limits and `Equalities` with an error, and `EfficientFrontier` SHALL refuse a nonzero `RiskAversion` or cost. A non-finite `TargetReturn` or `RiskFreeRate` SHALL be an error on every path.
+
+#### Scenario: Sharpe with a turnover limit
+- **WHEN** `MaximumSharpe` is called with `MaxTurnover` set
+- **THEN** the call returns an error saying MaximumSharpe does not support it
+
+#### Scenario: A NaN target
+- **WHEN** `TargetReturn` is NaN
+- **THEN** the call returns an error, with or without rebalancing fields
+
+## MODIFIED Requirements
+
+### Requirement: The portfolio types
+
+`quant` SHALL 提供 `PortfolioObjective`（`MinimumVariance`、`TargetReturn`、`MaximumSharpe`、`MaximumUtility`）、`PortfolioConfig`（前述欄位加上再平衡欄位）、`LinearConstraint{Coefficients []float64; Value float64}`、`PortfolioResult`（權重、資產名、報酬、變異數、波動、Sharpe、換手與曝險、`Iterations`、`Converged`）與方法 `Weight(name string) (float64, bool)`。`SharpeRatio` 欄位 SHALL 為每期值。
+
+#### Scenario: Weight lookup by name
+
+- **WHEN** 欄名為 `A, B, C`
+- **THEN** `Weight("B")` 回傳第二個權重與 `true`；`Weight("Z")` 回傳 `0, false`

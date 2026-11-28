@@ -34,7 +34,7 @@
 
 ### Requirement: The portfolio types
 
-`quant` SHALL 提供 `PortfolioObjective`（`MinimumVariance`、`TargetReturn`、`MaximumSharpe`）、`PortfolioConfig{Objective; TargetReturn, RiskFreeRate float64; MinWeight, MaxWeight []float64; Tolerance float64; MaxIterations int}`、`PortfolioResult{Weights []float64; AssetNames []string; ExpectedReturn, Variance, Volatility, SharpeRatio float64; Iterations int; Converged bool}` 與方法 `Weight(name string) (float64, bool)`。`SharpeRatio` 欄位 SHALL 為每期值。
+`quant` SHALL 提供 `PortfolioObjective`（`MinimumVariance`、`TargetReturn`、`MaximumSharpe`、`MaximumUtility`）、`PortfolioConfig`（前述欄位加上再平衡欄位）、`LinearConstraint{Coefficients []float64; Value float64}`、`PortfolioResult`（權重、資產名、報酬、變異數、波動、Sharpe、換手與曝險、`Iterations`、`Converged`）與方法 `Weight(name string) (float64, bool)`。`SharpeRatio` 欄位 SHALL 為每期值。
 
 #### Scenario: Weight lookup by name
 
@@ -43,7 +43,7 @@
 
 ### Requirement: The moments and the convergence settings
 
-`OptimizePortfolio` SHALL 以各欄平均為期望報酬、樣本共變異數（n−1）為 Σ；`OptimizePortfolioMoments(mean []float64, cov [][]float64, names []string, cfg PortfolioConfig) (*PortfolioResult, error)` SHALL 直接使用給定的均值與共變異數。`Tolerance` 預設 1e-10、`MaxIterations` 預設 10000；未收斂 SHALL 回傳 `Converged: false` 與當時最佳解，不回錯。
+`OptimizePortfolio` SHALL 以各欄平均為期望報酬、樣本共變異數（n−1）為 Σ；`OptimizePortfolioMoments(mean []float64, cov [][]float64, names []string, cfg PortfolioConfig) (*PortfolioResult, error)` SHALL 直接使用給定的均值與共變異數。`Tolerance` 預設 1e-10、`MaxIterations` 預設投影梯度 10000、內點法 200；未收斂 SHALL 回傳 `Converged: false` 與當時最佳解，不回錯，除非另一次只含限制的求解確認沒有任何組合滿足所有限制。
 
 #### Scenario: Moments entry point agrees with the table entry point
 
@@ -155,3 +155,13 @@ Problems that use the rebalancing fields SHALL be solved by an interior-point me
 - **WHEN** 30 random problems with a cost, turnover, budget, every exposure cap and a factor equality are compared with cvxpy (opt-in)
 - **THEN** every utility agrees within 1e-8
 
+### Requirement: MaximumSharpe and the frontier refuse what they cannot use
+`MaximumSharpe` SHALL refuse `MaxTurnover`, a `NetExposure` other than 1, the exposure limits and `Equalities` with an error, and `EfficientFrontier` SHALL refuse a nonzero `RiskAversion` or cost. A non-finite `TargetReturn` or `RiskFreeRate` SHALL be an error on every path.
+
+#### Scenario: Sharpe with a turnover limit
+- **WHEN** `MaximumSharpe` is called with `MaxTurnover` set
+- **THEN** the call returns an error saying MaximumSharpe does not support it
+
+#### Scenario: A NaN target
+- **WHEN** `TargetReturn` is NaN
+- **THEN** the call returns an error, with or without rebalancing fields
