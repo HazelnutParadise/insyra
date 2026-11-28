@@ -461,3 +461,51 @@ func TestRebalanceScalesToHundredsOfAssets(t *testing.T) {
 		t.Errorf("limits: Turnover %v, long %v, short %v", got.Turnover, got.LongExposure, got.ShortExposure)
 	}
 }
+
+// The review of #708 measured a feasible problem stopped by a small
+// MaxIterations reported as infeasible, and a slightly infeasible one
+// returned with a nil error.
+func TestStoppingShortIsNotInfeasibility(t *testing.T) {
+	cfg := PortfolioConfig{Objective: MaximumUtility, RiskAversion: 1, CurrentWeights: []float64{0.2, 0.3, 0.5},
+		MaxTurnover: ptr(0.3), MinWeight: []float64{-1, -1, -1}, NetExposure: ptr(0.8), MaxIterations: 1}
+	got, err := OptimizePortfolioMoments(rebalanceMean, rebalanceCov, nil, cfg)
+	if err != nil || got.Converged {
+		t.Fatalf("one iteration on a feasible problem: %v, Converged %v", err, got != nil && got.Converged)
+	}
+	for _, d := range []float64{1e-3, 1e-5, 1e-6} {
+		// w0 = 0.25 needs a trade of 0.1 from CurrentWeights, and the
+		// limit is d short of it.
+		_, err := OptimizePortfolioMoments(rebalanceMean, rebalanceCov, nil, PortfolioConfig{
+			CurrentWeights: []float64{0.15, 0.35, 0.5}, MaxTurnover: ptr(0.2 - d),
+			Equalities: []LinearConstraint{{Coefficients: []float64{1, 0, 0}, Value: 0.25}},
+		})
+		if err == nil || !strings.Contains(err.Error(), "no portfolio meets every constraint") {
+			t.Errorf("infeasible by %g: got %v", d, err)
+		}
+	}
+}
+
+func TestNonFiniteTargetAndRiskFreeRateAreRefused(t *testing.T) {
+	for _, cfg := range []PortfolioConfig{
+		{Objective: TargetReturn, TargetReturn: math.NaN()},
+		{Objective: TargetReturn, TargetReturn: math.NaN(), MaxTurnover: ptr(1)},
+		{Objective: MaximumSharpe, RiskFreeRate: math.Inf(1)},
+	} {
+		if _, err := OptimizePortfolioMoments(rebalanceMean, rebalanceCov, nil, cfg); err == nil || !strings.Contains(err.Error(), "is not finite") {
+			t.Errorf("%v: got %v", cfg.Objective, err)
+		}
+	}
+}
+
+func TestEqualityErrorsNameTheirRow(t *testing.T) {
+	_, err := OptimizePortfolioMoments(rebalanceMean, rebalanceCov, nil, PortfolioConfig{Objective: TargetReturn, TargetReturn: 0.015,
+		Equalities: []LinearConstraint{{Coefficients: []float64{0, 0, 0}, Value: 1}}})
+	if err == nil || !strings.Contains(err.Error(), "Equalities[0] has all coefficients 0") {
+		t.Errorf("zero row: %v", err)
+	}
+	_, err = OptimizePortfolioMoments(rebalanceMean, rebalanceCov, nil, PortfolioConfig{Equalities: []LinearConstraint{
+		{Coefficients: []float64{1, 0, 0}, Value: 0.2}, {Coefficients: []float64{2, 0, 0}, Value: 0.5}}})
+	if err == nil || !strings.Contains(err.Error(), "Equalities[1] contradicts") {
+		t.Errorf("contradiction: %v", err)
+	}
+}
