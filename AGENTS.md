@@ -284,6 +284,12 @@ Code traps that have already cost a fix once. Each line is the condition, then w
 
 Out-of-scope issues discovered during development, waiting for a decision. Delete an entry once it is resolved.
 
+### [2026-11-29] — the rebalancing constraints reach neither MaximumSharpe nor the CLI
+- **Where**: `quant/portfolio_rebalance.go` `resolveRebalance`; `internal/dsl/commands/quant.go`, the `quant portfolio` command
+- **What**: #708 added costs, turnover, net, gross, long and short exposure and linear equalities to `OptimizePortfolio`. `MaximumSharpe` refuses them with an error, and the CLI command sets none of them. Linear inequalities other than those caps (a sector cap) are not expressible either.
+- **Suggestion**: `MaximumSharpe` under linear constraints is the homogenised problem of Cornuéjols and Tütüncü (*Optimization Methods in Finance*), which the interior-point solver can take; it is undefined at `NetExposure` 0, so refuse that case. The CLI needs flags for each field. An `Inequalities` field (A w ≤ b) would be additive.
+- **Status**: pending
+
 ### [2026-11-28] — `gorilla/websocket` pinned to an untagged commit for an advisory
 - **Where**: `go.mod`, `github.com/gorilla/websocket`, reached through `datafetch`
 - **What**: v1.5.3, the newest tag, is inside GO-2026-6278; the fix is only in commit `d67f41855da4` (2024-07-01), so `go.mod` names `v1.5.4-0.20240701034025-d67f41855da4`. The same refresh took `gobwas/ws` to v1.5.0 (GO-2026-6940). The Vulnerability Scan job went red on every branch on 2026-11-27; with these, govulncheck reports no affected module, and `go.mod`'s `go` directive is unchanged.
