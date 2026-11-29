@@ -69,6 +69,7 @@ tape.AdamW(1e-3, 1e-2)
 
 - **股票**：盤中報價、K 線、成交明細與分價量，任意區間的歷史 K 線、價格統計、全市場快照（漲跌幅與成交排行）、技術指標、除權息等股務事件，以及籌碼資料（三大法人、ETF 持股、董監持股、集保分布）。
 - **期貨選擇權**：盤中商品、契約、報價與 K 線，還有歷史 K 線與每日行情。
+- **即時資料**：`client.Stock.Stream()` 和 `client.FutOpt.Stream()` 接上富果的 WebSocket，斷線後會自動重連並重新訂閱。
 
 ```go
 client, err := datafetch.Fugle(datafetch.FugleConfig{APIKey: os.Getenv("FUGLE_API_KEY")})
@@ -78,7 +79,7 @@ bars, err := client.Stock.HistoricalCandles("2330", datafetch.FugleHistoricalCan
 bars.Show() // date, open, high, low, close, volume, ...
 ```
 
-請求頻率限制、方案權限錯誤和超過一年的區間都會自動處理。**[看富果使用說明](/Docs/datafetch.md#fugle)**
+請求頻率限制、方案權限錯誤和超過一年的區間都會自動處理。整個客戶端是純 Go，不需要 cgo，`CGO_ENABLED=0` 就能編出 Linux、macOS 和 Windows 版本。**[看富果使用說明](/Docs/datafetch.md#fugle)**
 
 ## AI / Agent Skills
 
