@@ -29,7 +29,7 @@ type pendingBody struct {
 // In particular, compressed buffers carry their decoded length in an int64
 // prefix; Arrow allocates that length before it attempts decompression.
 // https://github.com/apache/arrow/blob/main/format/Message.fbs
-// arrow-go v18.8.0 arrow/ipc/{metadata.go,file_reader.go}
+// arrow-go v18.9.0 arrow/ipc/{metadata.go,file_reader.go}
 type bufferLimitedSource struct {
 	source          io.ReaderAt
 	size            int64
@@ -104,7 +104,7 @@ func (r *bufferLimitedSource) readBlocks(footer []byte) error {
 			block := ipcBlock{offset: int64(binary.LittleEndian.Uint64(b[:8])), metadata: int(int32(binary.LittleEndian.Uint32(b[8:12]))), body: int64(binary.LittleEndian.Uint64(b[16:24])), dictionary: vector == 0}
 			// Arrow refuses a block outside the file or over the size limits
 			// it is given before reading it (validateFileBlock in arrow-go
-			// v18.8.0 arrow/ipc/file_reader.go), but it accepts 4-byte
+			// v18.9.0 arrow/ipc/file_reader.go), but it accepts 4-byte
 			// metadata, which this reader could not watch. Refuse every block
 			// it cannot watch, so none reaches Arrow unchecked.
 			if block.offset < 8 || block.metadata < 8 || block.body < 0 || block.offset > r.footerAt || int64(block.metadata) > r.footerAt-block.offset || block.body > r.footerAt-block.offset-int64(block.metadata) {

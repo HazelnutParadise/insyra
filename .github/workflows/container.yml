@@ -27,7 +27,7 @@ env:
   # The official Go image the container is built on, pinned by digest. Its Go
   # must be at least the go directive of the tag being built; the job checks.
   # Refresh it with the other dependencies before a release.
-  GO_IMAGE: golang:1.26.10-trixie@sha256:a050dcceee6eb9bf110151662dfac7662f3bec40927c7dee48731e3d92083d42
+  GO_IMAGE: golang:1.26.11-trixie@sha256:f9e99477a80ccd7adfb69780510b22c7249ce9169885f18aa762cd886e75e018
 
 jobs:
   build:

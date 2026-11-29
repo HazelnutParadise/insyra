@@ -115,7 +115,7 @@ Dictionary ordering is reported in `ColumnInfo.Type`; a DataTable contains value
 
 ## Format references
 
-- [Arrow Go v18.8.0 IPC API](https://pkg.go.dev/github.com/apache/arrow-go/v18@v18.8.0/arrow/ipc)
+- [Arrow Go v18.9.0 IPC API](https://pkg.go.dev/github.com/apache/arrow-go/v18@v18.9.0/arrow/ipc)
 - [IPC file layout](https://arrow.apache.org/docs/format/Columnar.html#ipc-file-format)
 - [Feather V2 is the Arrow IPC file format](https://arrow.apache.org/docs/python/feather.html)
 - [Parquet cell mappings](parquet.md#read)
