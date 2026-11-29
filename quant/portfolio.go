@@ -22,12 +22,21 @@ const (
 	// MaximumSharpe maximises (mu'w - RiskFreeRate) / sqrt(w'Sigma w) by
 	// searching along the efficient frontier.
 	MaximumSharpe
+	// MaximumUtility maximises mu'w - RiskAversion*w'Sigma w minus the
+	// transaction cost of the trade from CurrentWeights,
+	// sum_i TransactionCostRate[i]*|w[i] - CurrentWeights[i]|.
+	MaximumUtility
 )
 
 // PortfolioConfig configures OptimizePortfolio, OptimizePortfolioMoments, and
 // EfficientFrontier. Only Tolerance and MaxIterations are defaulted; every
 // other field is used exactly as given, and an inconsistent one is an error
 // rather than a silent correction.
+//
+// The fields from CurrentWeights on describe a rebalance: the holdings it
+// starts from, what trading costs, and limits on the trade and on the
+// portfolio's exposure. Left at their zero values they change nothing, and
+// the weights are the same as without them.
 type PortfolioConfig struct {
 	// Objective selects the problem being solved. The zero value is
 	// MinimumVariance.
@@ -46,20 +55,64 @@ type PortfolioConfig struct {
 	// MaxWeight is the per-asset upper bound in table-column order. nil means
 	// 1 for every asset.
 	MaxWeight []float64
-	// Tolerance is the stopping threshold on the projected-gradient step,
-	// measured in weight units. Defaults to 1e-10 when not positive.
+	// Tolerance is the stopping threshold, 1e-10 when not positive. For the
+	// problems the projected gradient solves (no rebalancing field in use) it
+	// is measured on the step in weight units; for the interior-point solver
+	// it bounds the relative primal and dual residuals and the duality gap.
 	Tolerance float64
-	// MaxIterations caps the solver. Defaults to 10000 when not positive.
-	// Hitting it reports Converged false with the best weights found, never an
-	// error.
+	// MaxIterations caps each solve: 10000 projected-gradient steps or 200
+	// interior-point iterations when not positive. Hitting it reports
+	// Converged false with the best weights found, not an error.
 	MaxIterations int
+
+	// RiskAversion is lambda in MaximumUtility, which needs it positive. Every
+	// other objective refuses a nonzero value. It does not depend on the
+	// return frequency, but it does on the units: returns in percent need a
+	// lambda 100 times smaller than the same returns as fractions.
+	// PyPortfolioOpt's quadratic utility writes the same objective with
+	// lambda/2.
+	RiskAversion float64
+	// CurrentWeights is w0, the holdings just before the rebalance: last
+	// period's weights after that period's returns have moved them, not last
+	// period's targets. nil means starting from cash, w0 = 0. With no cost or
+	// MaxTurnover it only sets what Turnover reports.
+	CurrentWeights []float64
+	// TransactionCostRate is the cost per unit of weight traded in each
+	// asset, in the same per-period units as the returns, and used only by
+	// MaximumUtility. nil, or all zeros, means trading is free. A cost paid
+	// once is usually divided by the number of periods the position is
+	// expected to be held. There is no cash asset, so a trade that changes
+	// sum(w) from sum(CurrentWeights) is funded at no cost.
+	TransactionCostRate []float64
+	// MaxTurnover bounds sum_i |w[i] - CurrentWeights[i]|, two-sided: 2 is
+	// selling everything and buying a new portfolio. nil means no limit; a
+	// limit of 0 keeps CurrentWeights, which must then meet every constraint.
+	MaxTurnover *float64
+	// NetExposure is sum(w), the budget. nil means 1, a fully invested
+	// portfolio; 0 is dollar neutral and needs a negative MinWeight.
+	NetExposure *float64
+	// MaxGrossExposure bounds sum_i |w[i]|, the leverage. nil means no limit.
+	// A 130/30 fund is NetExposure 1 with MaxGrossExposure 1.6. Only an upper
+	// bound exists: requiring sum |w| to equal a value is not convex.
+	MaxGrossExposure *float64
+	// MaxLongExposure bounds the sum of the positive weights. nil means no
+	// limit.
+	MaxLongExposure *float64
+	// MaxShortExposure bounds the sum of the magnitudes of the negative
+	// weights, given as a positive number. nil means no limit.
+	MaxShortExposure *float64
+	// Equalities adds linear equalities on the weights, such as one row per
+	// industry with Value 0 for an industry-neutral book. A row the others
+	// already imply is dropped; one they contradict is an error.
+	Equalities []LinearConstraint
 }
 
 // PortfolioResult holds one solved portfolio. Weights and AssetNames use the
 // input column order.
 type PortfolioResult struct {
-	// Weights holds the optimal weight per asset. They sum to 1 and lie within
-	// the configured bounds.
+	// Weights holds the optimal weight per asset. They sum to NetExposure (1
+	// by default) and meet every configured constraint, to within the
+	// solver's tolerance.
 	Weights []float64
 	// AssetNames holds the asset names in the same order as Weights.
 	AssetNames []string
@@ -69,11 +122,25 @@ type PortfolioResult struct {
 	Variance float64
 	// Volatility is sqrt(Variance), a per-period standard deviation.
 	Volatility float64
-	// SharpeRatio is (ExpectedReturn - RiskFreeRate) / Volatility, per period
-	// like its inputs. Multiply by sqrt(periods per year) to annualize it.
+	// SharpeRatio is (ExpectedReturn - NetExposure*RiskFreeRate) /
+	// Volatility, per period like its inputs, which is
+	// (ExpectedReturn - RiskFreeRate) / Volatility for a fully invested
+	// portfolio. Multiply by sqrt(periods per year) to annualize it.
 	SharpeRatio float64
-	// Iterations is the number of projected-gradient steps taken across every
-	// inner solve.
+	// Turnover is sum_i |Weights[i] - CurrentWeights[i]|, with CurrentWeights
+	// 0 when it was not given.
+	Turnover float64
+	// TransactionCost is sum_i TransactionCostRate[i]*|Weights[i] -
+	// CurrentWeights[i]|. ExpectedReturn does not subtract it.
+	TransactionCost float64
+	// GrossExposure is sum_i |Weights[i]|, LongExposure + ShortExposure.
+	GrossExposure float64
+	// LongExposure is the sum of the positive weights.
+	LongExposure float64
+	// ShortExposure is the sum of the magnitudes of the negative weights.
+	ShortExposure float64
+	// Iterations is the number of projected-gradient steps, or interior-point
+	// iterations, taken across every inner solve.
 	Iterations int
 	// Converged reports whether every solve reached Tolerance before
 	// MaxIterations. False means Weights are the best found so far.
@@ -99,22 +166,29 @@ func (r *PortfolioResult) Weight(name string) (float64, bool) {
 // returns are the column means and Sigma is the sample covariance with the
 // n-1 denominator.
 //
-// Weights always satisfy sum(w) = 1 and cfg.MinWeight[i] <= w[i] <=
-// cfg.MaxWeight[i], which default to the long-only box [0, 1]. Short positions
-// therefore require an explicit negative MinWeight.
+// Weights always satisfy sum(w) = NetExposure (1 unless set) and
+// cfg.MinWeight[i] <= w[i] <= cfg.MaxWeight[i], which default to the
+// long-only box [0, 1]. Short positions therefore require an explicit
+// negative MinWeight.
 //
-// The problem is solved by accelerated projected gradient with an exact
-// Euclidean projection onto the bounded simplex; TargetReturn adds the return
-// equality through an augmented Lagrangian and MaximumSharpe searches along
-// the frontier. Reaching MaxIterations is reported as Converged false with the
-// best weights found, not as an error.
+// Without the rebalancing fields the problem is solved by accelerated
+// projected gradient with an exact Euclidean projection onto the bounded
+// simplex; TargetReturn adds the return equality through an augmented
+// Lagrangian and MaximumSharpe searches along the frontier. MaximumUtility,
+// a cost, a turnover or exposure limit, NetExposure other than 1 or an
+// equality is solved by a primal-dual interior-point method (Mehrotra's
+// predictor-corrector, Nocedal and Wright 2006, §16.6). MaximumSharpe does
+// not take those constraints yet. Reaching MaxIterations is reported as
+// Converged false with the best weights found, not as an error.
 //
 // Returns an error if returns is nil or has fewer than 2 columns, if there are
 // fewer observations than assets plus one, if the columns have different
 // lengths, if a cell is unreadable or non-finite (the error names the column
 // and the one-based row), if the bounds are the wrong length, inverted, or
-// infeasible, if a TargetReturn is outside the attainable range, or if
-// Objective is unknown.
+// infeasible, if a TargetReturn is outside the attainable range, if a
+// rebalancing field is malformed, used with an objective that does not take
+// it, or leaves no portfolio that meets every constraint, or if Objective is
+// unknown.
 func OptimizePortfolio(returns insyra.IDataTable, cfg PortfolioConfig) (*PortfolioResult, error) {
 	mean, cov, names, err := portfolioMoments(returns)
 	if err != nil {
@@ -151,9 +225,11 @@ func OptimizePortfolioMoments(mean []float64, cov [][]float64, names []string, c
 
 // EfficientFrontier returns points target-return portfolios spread evenly
 // between the minimum-variance portfolio's expected return and the largest
-// return attainable under the bounds, ordered by increasing ExpectedReturn.
-// cfg supplies the bounds, tolerance, and risk-free rate; its Objective and
-// TargetReturn are ignored because every point is a target-return solve.
+// return attainable under the constraints, ordered by increasing
+// ExpectedReturn. cfg supplies the bounds, the rebalancing constraints, the
+// tolerance, and the risk-free rate; its Objective and TargetReturn are
+// ignored because every point is a target-return solve, and RiskAversion and
+// TransactionCostRate, which only MaximumUtility uses, must be left unset.
 //
 // Returns an error for points below 2, and every error OptimizePortfolio
 // reports.
@@ -166,9 +242,12 @@ func EfficientFrontier(returns insyra.IDataTable, points int, cfg PortfolioConfi
 	if err != nil {
 		return nil, err
 	}
-	problem, err := newPortfolioProblem(label, mean, cov, cfg)
+	problem, spec, err := preparePortfolio(label, mean, cov, cfg, true)
 	if err != nil {
 		return nil, err
+	}
+	if spec.general(MinimumVariance) {
+		return generalFrontier(label, problem, spec, names, points, cfg)
 	}
 
 	base, iterations, converged := problem.solveMinimumVariance(nil)
@@ -180,6 +259,7 @@ func EfficientFrontier(returns insyra.IDataTable, points int, cfg PortfolioConfi
 
 	results := make([]PortfolioResult, points)
 	results[0] = problem.result(base, names, cfg.RiskFreeRate, iterations, converged)
+	addRebalanceStats(&results[0], spec, cfg.RiskFreeRate)
 	warm := base
 	for i := 1; i < points; i++ {
 		target := low + (high-low)*float64(i)/float64(points-1)
@@ -188,16 +268,38 @@ func EfficientFrontier(returns insyra.IDataTable, points int, cfg PortfolioConfi
 		}
 		weights, iterations, ok := problem.solveTargetReturn(target, warm)
 		results[i] = problem.result(weights, names, cfg.RiskFreeRate, iterations, ok)
+		addRebalanceStats(&results[i], spec, cfg.RiskFreeRate)
 		warm = weights
 	}
 	return results, nil
 }
 
+// preparePortfolio validates cfg against the moments and returns the
+// projected-gradient problem, which also carries the scaled covariance and
+// bounds the interior-point path starts from.
+func preparePortfolio(label string, mean []float64, cov [][]float64, cfg PortfolioConfig, frontier bool) (*portfolioProblem, rebalanceSpec, error) {
+	spec, err := resolveRebalance(label, len(mean), cfg, frontier)
+	if err != nil {
+		return nil, spec, err
+	}
+	problem, err := newPortfolioProblem(label, mean, cov, cfg, spec.net)
+	if err != nil {
+		return nil, spec, err
+	}
+	if err := checkRebalanceBounds(label, spec, problem.lo, problem.hi, cfg.MinWeight == nil); err != nil {
+		return nil, spec, err
+	}
+	return problem, spec, nil
+}
+
 // optimize runs the configured objective on validated moments.
 func optimize(label string, mean []float64, cov [][]float64, names []string, cfg PortfolioConfig) (*PortfolioResult, error) {
-	problem, err := newPortfolioProblem(label, mean, cov, cfg)
+	problem, spec, err := preparePortfolio(label, mean, cov, cfg, false)
 	if err != nil {
 		return nil, err
+	}
+	if spec.general(cfg.Objective) {
+		return generalOptimize(label, problem, spec, names, cfg)
 	}
 
 	var (
@@ -221,6 +323,7 @@ func optimize(label string, mean []float64, cov [][]float64, names []string, cfg
 	}
 
 	result := problem.result(weights, names, cfg.RiskFreeRate, iterations, converged)
+	addRebalanceStats(&result, spec, cfg.RiskFreeRate)
 	return &result, nil
 }
 
@@ -247,9 +350,9 @@ func (p *portfolioProblem) result(weights []float64, names []string, riskFreeRat
 
 // newPortfolioProblem validates the bounds, scales the covariance so its
 // largest eigenvalue is 1, and applies the tolerance and iteration defaults.
-func newPortfolioProblem(label string, mean []float64, cov [][]float64, cfg PortfolioConfig) (*portfolioProblem, error) {
+func newPortfolioProblem(label string, mean []float64, cov [][]float64, cfg PortfolioConfig, net float64) (*portfolioProblem, error) {
 	n := len(mean)
-	lo, hi, err := resolveBounds(label, n, cfg.MinWeight, cfg.MaxWeight)
+	lo, hi, err := resolveBounds(label, n, cfg.MinWeight, cfg.MaxWeight, net)
 	if err != nil {
 		return nil, err
 	}
@@ -288,8 +391,8 @@ func newPortfolioProblem(label string, mean []float64, cov [][]float64, cfg Port
 }
 
 // resolveBounds fills in the default long-only box and refuses bounds that
-// cannot hold a portfolio summing to 1.
-func resolveBounds(label string, n int, minWeight, maxWeight []float64) ([]float64, []float64, error) {
+// cannot hold a portfolio summing to net.
+func resolveBounds(label string, n int, minWeight, maxWeight []float64, net float64) ([]float64, []float64, error) {
 	lo := make([]float64, n)
 	hi := make([]float64, n)
 	if minWeight == nil {
@@ -327,11 +430,20 @@ func resolveBounds(label string, n int, minWeight, maxWeight []float64) ([]float
 		sumLo += lo[i]
 		sumHi += hi[i]
 	}
-	if sumLo > 1 {
-		return nil, nil, fmt.Errorf("%s: infeasible bounds, MinWeight sums to %g which is above 1", label, sumLo)
-	}
-	if sumHi < 1 {
-		return nil, nil, fmt.Errorf("%s: infeasible bounds, MaxWeight sums to %g which is below 1 (sum(hi) < 1)", label, sumHi)
+	if net == 1 {
+		if sumLo > 1 {
+			return nil, nil, fmt.Errorf("%s: infeasible bounds, MinWeight sums to %g which is above 1", label, sumLo)
+		}
+		if sumHi < 1 {
+			return nil, nil, fmt.Errorf("%s: infeasible bounds, MaxWeight sums to %g which is below 1 (sum(hi) < 1)", label, sumHi)
+		}
+	} else {
+		if sumLo > net {
+			return nil, nil, fmt.Errorf("%s: infeasible bounds, MinWeight sums to %g which is above NetExposure %g", label, sumLo, net)
+		}
+		if sumHi < net {
+			return nil, nil, fmt.Errorf("%s: infeasible bounds, MaxWeight sums to %g which is below NetExposure %g", label, sumHi, net)
+		}
 	}
 	return lo, hi, nil
 }

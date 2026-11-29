@@ -183,3 +183,144 @@ func TestPortfolioAgreesWithCVXPY(t *testing.T) {
 	}
 	t.Logf("largest objective difference against cvxpy over %d problems: %.3g", len(problems), worst)
 }
+
+const cvxpyRebalanceScript = `
+import json, sys
+import numpy as np
+import cvxpy as cp
+
+problems = json.load(sys.stdin)
+out = []
+for p in problems:
+    sigma = np.array(p["cov"], dtype=float)
+    mu = np.array(p["mean"], dtype=float)
+    w0 = np.array(p["w0"], dtype=float)
+    cost = np.array(p["cost"], dtype=float)
+    n = sigma.shape[0]
+    w = cp.Variable(n)
+    trade = cp.norm1(w - w0)
+    objective = cp.Maximize(mu @ w - p["lambda"] * cp.quad_form(w, cp.psd_wrap(sigma)) - cost @ cp.abs(w - w0))
+    constraints = [cp.sum(w) == p["net"], w >= np.array(p["lo"]), w <= np.array(p["hi"]),
+                   trade <= p["turnover"], cp.norm1(w) <= p["gross"],
+                   cp.sum(cp.pos(w)) <= p["long"], cp.sum(cp.neg(w)) <= p["short"],
+                   np.array(p["eq"]) @ w == 0]
+    cp.Problem(objective, constraints).solve(solver=cp.CLARABEL, tol_gap_abs=1e-12, tol_gap_rel=1e-12, tol_feas=1e-12)
+    weights = np.array(w.value, dtype=float)
+    out.append(float(mu @ weights - p["lambda"] * weights @ sigma @ weights - cost @ np.abs(weights - w0)))
+print(json.dumps(out))
+`
+
+type cvxpyRebalanceProblem struct {
+	Cov      [][]float64 `json:"cov"`
+	Mean     []float64   `json:"mean"`
+	W0       []float64   `json:"w0"`
+	Cost     []float64   `json:"cost"`
+	Lambda   float64     `json:"lambda"`
+	Net      float64     `json:"net"`
+	Lo       []float64   `json:"lo"`
+	Hi       []float64   `json:"hi"`
+	Turnover float64     `json:"turnover"`
+	Gross    float64     `json:"gross"`
+	Long     float64     `json:"long"`
+	Short    float64     `json:"short"`
+	Eq       []float64   `json:"eq"`
+}
+
+// TestRebalanceAgreesWithCVXPY solves random utility problems with every
+// rebalancing constraint at once, in both a long-biased and a dollar-neutral
+// form, and compares the utility with cvxpy's. Opt-in like the test above.
+func TestRebalanceAgreesWithCVXPY(t *testing.T) {
+	const verification = "the rebalancing comparison against cvxpy"
+	if os.Getenv("INSYRA_RUN_CVXPY") != "1" && !reftest.Strict() {
+		t.Skipf("set INSYRA_RUN_CVXPY=1 or %s=1 to run %s", reftest.StrictEnv, verification)
+	}
+	python := filepath.Join(os.Getenv("HOME"), ".cache", "insyra-crosslang-venv", "bin", "python3")
+	if _, err := os.Stat(python); err != nil {
+		found, lookErr := exec.LookPath("python3")
+		if lookErr != nil {
+			reftest.Missing(t, "python3", verification, lookErr)
+			return
+		}
+		python = found
+	}
+	probe := exec.Command(python, "-c", "import cvxpy, numpy")
+	var probeErr bytes.Buffer
+	probe.Stderr = &probeErr
+	if err := probe.Run(); err != nil {
+		reftest.MissingOutput(t, "python3 with cvxpy", verification, err, probeErr.Bytes())
+		return
+	}
+
+	rng := rand.New(rand.NewSource(20261128))
+	var problems []cvxpyRebalanceProblem
+	for c := range 30 {
+		n := 6 + rng.Intn(6)
+		p := cvxpyRebalanceProblem{Cov: randomPSDCovariance(rng, n), Lambda: 0.5 + 4*rng.Float64(),
+			Mean: make([]float64, n), W0: make([]float64, n), Cost: make([]float64, n),
+			Lo: make([]float64, n), Hi: make([]float64, n), Eq: make([]float64, n)}
+		neutral := c%2 == 1
+		for i := range n {
+			p.Mean[i] = 0.02 * rng.NormFloat64()
+			p.Cost[i] = 0.002 * rng.Float64()
+			p.Lo[i], p.Hi[i] = -0.3, 0.4
+			p.Eq[i] = rng.NormFloat64() // a factor the book is neutral to
+			p.W0[i] = 1 / float64(n)
+		}
+		// Centre the factor so the equal-weight holdings are already neutral
+		// to it and every problem is feasible.
+		centre := 0.0
+		for _, e := range p.Eq {
+			centre += e / float64(n)
+		}
+		for i := range p.Eq {
+			p.Eq[i] -= centre
+		}
+		if neutral {
+			p.Net, p.Turnover, p.Gross, p.Long, p.Short = 0, 1.5, 1, 0.6, 0.6
+			for i := range n {
+				p.W0[i] = 0
+			}
+		} else {
+			p.Net, p.Turnover, p.Gross, p.Long, p.Short = 1, 0.6, 1.5, 1.3, 0.3
+		}
+		problems = append(problems, p)
+	}
+	payload, err := json.Marshal(problems)
+	if err != nil {
+		t.Fatal(err)
+	}
+	command := exec.Command(python, "-c", cvxpyRebalanceScript)
+	command.Stdin = bytes.NewReader(payload)
+	var stdout, stderr bytes.Buffer
+	command.Stdout, command.Stderr = &stdout, &stderr
+	if err := command.Run(); err != nil {
+		t.Fatalf("cvxpy run failed: %v: %s", err, stderr.String())
+	}
+	var reference []float64
+	if err := json.Unmarshal(stdout.Bytes(), &reference); err != nil || len(reference) != len(problems) {
+		t.Fatalf("decode cvxpy output %q: %v", stdout.String(), err)
+	}
+
+	worst := 0.0
+	for i, p := range problems {
+		result, err := OptimizePortfolioMoments(p.Mean, p.Cov, nil, PortfolioConfig{
+			Objective: MaximumUtility, RiskAversion: p.Lambda, CurrentWeights: p.W0, TransactionCostRate: p.Cost,
+			MinWeight: p.Lo, MaxWeight: p.Hi, NetExposure: &p.Net, MaxTurnover: &p.Turnover,
+			MaxGrossExposure: &p.Gross, MaxLongExposure: &p.Long, MaxShortExposure: &p.Short,
+			Equalities: []LinearConstraint{{Coefficients: p.Eq}},
+		})
+		if err != nil {
+			t.Fatalf("problem %d: %v", i, err)
+		}
+		if !result.Converged {
+			t.Errorf("problem %d: Converged = false after %d iterations", i, result.Iterations)
+		}
+		value := dotFloat(p.Mean, result.Weights) - p.Lambda*result.Variance - result.TransactionCost
+		difference := math.Abs(value - reference[i])
+		worst = math.Max(worst, difference)
+		if difference > 1e-8 {
+			t.Errorf("problem %d: utility %.17g vs cvxpy %.17g, difference %.3g", i, value, reference[i], difference)
+		}
+	}
+	t.Logf("largest utility difference against cvxpy over %d problems: %.3g", len(problems), worst)
+}
