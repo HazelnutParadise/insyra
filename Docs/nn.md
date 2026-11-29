@@ -9,8 +9,9 @@ against PyTorch and finite differences.
 
 Weights load and save as SafeTensors, and trained models export back to ONNX.
 The largest matrix products run on a GPU when one is present and fall back to
-a bit-identical CPU path when none is. The graph is validated when it is
-loaded, and runtime inputs and outputs are bound by name.
+the CPU when none is. Device MatMul's platform limits are described below;
+rounded built-in training has a separate host/device arithmetic contract.
+The graph is validated when loaded, and runtime inputs and outputs are bound by name.
 
 ## Installation
 
@@ -76,9 +77,6 @@ acceleration is enabled. Both layers must allow the device before a call uses
 it. `nn.RegisterDeviceMatMul(nil)` remains a low-level nn-only escape hatch
 that clears the MatMul hook.
 
-The device path is not wired in `-race` builds because the upstream Metal
-binding currently trips `checkptr`; those builds remain on the CPU path.
-
 ## Training on the device
 
 A training step can keep its tensors on the GPU: parameters, activations,
@@ -108,11 +106,12 @@ R, _ := readout.To(dev)
 tape.Param(E)
 tape.Param(R)
 
+var y *nn.Tensor
 for step := 0; step < steps; step++ {
     tape.Clear()                        // drops last step's operations and tensors; keeps parameters
     X, _ := batch.To(dev)
     h, _ := tape.MatMul(X, E)
-    y, _ := tape.MatMul(h, R)
+    y, _ = tape.MatMul(h, R)
     _ = tape.BackwardFrom(y, upstream)  // upstream lives on dev as well
     _ = tape.SGD(0.05)
     X.Release()                         // tensors you create with To are yours to release
@@ -123,15 +122,17 @@ loss, _ := y.ToHost()                   // the only way values come back
 `Tensor.To(dev)` copies a tensor to a device, `Tensor.ToHost()` copies it
 back, `Tensor.Device()` says where it lives and `Tensor.Release()` frees its
 device memory (safe to repeat). Moving never changes the source and keeps
-every bit. A tape frees the tensors it creates on `Clear` and `Close`, but not
-the ones you pass in. A tensor on a device refuses `Float32Data` and every
+every bit. `Clear` releases step resources except parameters and any parameter
+gradients selected by `ClearOptions`; optimizer state is preserved.
+`Close` also releases registered parameters and optimizer state. Other
+caller-supplied tensors remain the caller's to release. A tensor on a device refuses `Float32Data` and every
 kernel with an error that names `ToHost`; nothing reads back by itself.
 Tensors count against the device's memory budget, and a buffer that is
 garbage-collected without `Release` is freed with a warning.
 
-In this release the precision mode covers `MatMul` and `Add` (a second operand
-that matches the first or repeats over its trailing dimensions) with their
-gradients, gradient accumulation, `SGD`, `Adam`, `AdamW` and `SoftmaxCrossEntropy`, in 2-D. In this
+In this release the precision mode covers `MatMul`, `Add` (a second operand
+that matches the first or repeats over its trailing dimensions) and `Tanh` with
+their gradients, gradient accumulation, `SGD`, `Adam`, `AdamW` and `SoftmaxCrossEntropy`, in 2-D. In this
 mode `Adam` and `AdamW` are defined entirely in float32: each step is one
 correctly rounded operation or an exact two-term sum rounded once, and the
 constants (`1-beta`, the bias corrections, `lr*weightDecay`) are rounded once
@@ -141,18 +142,28 @@ float64 `AdamW` by a few ulps per step, as PyTorch's float32 `AdamW` does.
 
 `SoftmaxCrossEntropy` is covered too. Per row, with `m` the row maximum:
 `d = x - m`, `e = exp(d)`, `s` the exact sum of `e` rounded once,
-`loss = log(s) - d[label]`; the mean loss is the exact sum of the row losses
+`loss = log1p(o) - d[label]` with `o` the exact sum of the `e` but the first peak's,
+rounded once (`log(s)` would read 0 once the label leads by about 16.6, because `1 + o` rounds to 1 first); the mean loss is the exact sum of the row losses
 rounded once, divided by the row count. The gradient is `e/s` times
-`upstream/rows`, with `upstream/rows` subtracted at the label. `exp` and `log`
+`upstream/rows`, except at the label, where it is `-(o/s)` times `upstream/rows` with `o` the exact sum of the
+other `e` rounded once (`p - 1` would be exactly 0 once the label leads by about 16.6). `exp` and `log`
 here are correctly rounded, the same bits on every platform (the host builds
 them from `+ - * /` only, the device in 128-bit integer arithmetic), and both
-agree on all 2^32 float32 inputs. A row with a non-finite logit gives NaN.
+agree on all 2^32 float32 inputs, as do `log1p` and `expm1`. A row with a non-finite logit gives NaN.
+
+`SoftTargetCrossEntropy` and `DistillationLoss` are covered the same way, on host tensors and on
+a device with the same bits. A row's loss is the exact sum of `p*log1p(o) - p*d` rounded once; the
+gradient is `q*P - p` rounded once for every class but the first peak, whose gradient is minus the
+rounded sum of the others (`P` is the sum of the target row, 1 for a teacher). For distillation a row
+whose teacher probabilities are all above 0 and whose centred differences are at most 1 takes the
+gradient of Barron's [paper](https://arxiv.org/abs/2610.31642) (Eq. 9) with every step rounded once,
+which is exactly 0 when the student equals the teacher; any other row takes `q - p`. A targets
+tensor on a device is not read back, so a row that is not a distribution is not refused there.
 Labels are `int64` tensors: `labels.To(dev)` holds them as int32 on the device
 and refuses a negative value or one that does not fit, naming it. `rows` must be
 below 2^24. Any other operation on a
 device tensor returns an error telling you to call `ToHost`; on host tensors
-in this mode they keep their default arithmetic. `SoftmaxCrossEntropy`, which
-needs integer `exp` and `log`; the rest follow in later releases.
+in this mode they keep their default arithmetic.
 
 On an Apple M3, best of five, the exact device `MatMul` took 18 to 19 ms for
 `[4096,96]x[96,128]` and `[4096,128]x[128,96]`. The exact CPU reference took
@@ -416,6 +427,31 @@ if err := tape.SGD(0.01); err != nil { log.Fatal(err) }
 gradient := w1.Grad()
 ```
 
+Two more losses take a probability row instead of a class index. Both are
+the mean over rows. Default precision runs them on the host; rounded modes also
+support resident tensors, as described in [Training on the device](#training-on-the-device).
+
+```go
+// Label smoothing, mixup: targets is one probability row per sample.
+loss, err := tape.SoftTargetCrossEntropy(logits, targets)
+
+// Distillation: the teacher is a constant given as logits. For a temperature
+// T, divide both logits by T (and multiply the loss by T*T if you want that
+// scaling).
+loss, err = tape.DistillationLoss(studentLogits, teacherLogits)
+```
+
+On the host, `SoftTargetCrossEntropy` checks for finite, non-negative rows that
+sum to 1 within 1e-5 and names the row that does not. Resident probability rows
+must satisfy the same conditions; the caller validates them before upload.
+`DistillationLoss` gives a gradient of
+exactly 0 when the student's logits equal the teacher's. In both, a class with
+probability 0 adds nothing to the loss, and the gradient of the largest logit is
+minus the sum of the others', so it stays nonzero when that logit leads by more
+than the float32 precision cliff of about 16.6, where `p - 1` would be 0
+(Barron, [arXiv 2610.31642](https://arxiv.org/abs/2610.31642)). In default
+precision, a tensor on a device is refused; call `ToHost` or select a rounded mode.
+
 The differentiable wrappers are `MatMul`, `Add`, `Relu`, `Sigmoid`, `Tanh`,
 `Gemm`, `Mul`, `Div`, `Softmax`, `LayerNormalization`, `Gelu`, `Erf`, `Sqrt`,
 `Pow`, `ReduceMean`, and the shape wrappers `Transpose`, `Reshape`, `Flatten`,
@@ -441,7 +477,10 @@ nothing: both keep returning what the last successful pass computed.
 `Parameter.Update` writes a parameter from its gradient for an optimizer the
 tape does not have; see `CustomOptimizer` above.
 `Tape.Tanh`'s gradient rounds every step to float32 without fusing any two, so
-it is the same bits on every platform. Exact-form GELU is differentiable; the tanh
+it is the same bits on every platform. In `PrecisionFloat32Rounded` a gradient
+that is exactly zero is `+0`, as every exactly-zero result of that mode is,
+which is what lets the device give the same bits; one that underflows to zero
+keeps its sign. Exact-form GELU is differentiable; the tanh
 approximation is refused by the tape until its VJP is covered.
 
 Adam keeps first and second moments per tracked parameter and applies one
@@ -510,6 +549,33 @@ During `Backward`, a rule that returns an error, the wrong number of
 gradients, or a gradient of the wrong type or shape fails the pass with an
 error naming the operation.
 
+### Custom operations on the device
+
+`Custom` also takes resident tensors, so a kernel of your own launched with `accel.Submit` can sit between Insyra's resident operations without the data leaving the device. The tape must be in `PrecisionFloat32`:
+
+```go
+tape := nn.NewTape()
+if err := tape.SetPrecision(accel.PrecisionFloat32); err != nil { log.Fatal(err) }
+
+in, _ := x.DeviceBuffer()                      // lends the buffer, no copy
+out, _ := accel.NewDeviceBuffer(in.Device(), make([]float32, in.Len()))
+err := accel.Submit(accel.Dispatch{ /* your kernel: in -> out */ })
+y, _ := nn.NewDeviceTensor(x.Shape(), out)    // y now owns out
+
+err = tape.Custom("mykernel", []*nn.Tensor{x}, y,
+	func(upstream *nn.Tensor) ([]*nn.Tensor, error) {
+		// run your backward kernel; return new resident tensors
+		return []*nn.Tensor{dx}, nil
+	})
+```
+
+- **`PrecisionFloat32` tape.** It computes every built-in operation exactly as `PrecisionFloat32Rounded` does, and additionally lets `Custom` accept resident tensors. Your kernel's result depends on the device, so the tape no longer promises the same bits on another device or on the host. `Custom` on resident tensors in any other mode is refused, naming this one.
+- **Same place.** All inputs and the output are on the same device. Mixed host and device tensors, or two devices, are an error. The reverse rule returns resident float32 tensors on that device, shaped like their inputs, or `nil`.
+- **Ownership.** The tape owns a resident output and the gradients the rule returns, and releases them with `Clear` and `Close`, as it does for its own operations. Give `Custom` a tensor made for this step, never a parameter or a step input, and return new tensors from the rule.
+- **Do not write into a tensor the tape uses elsewhere.** A kernel that changes a parameter's buffer in place leaves the tape unaware, and the gradients silently wrong.
+- **Lending and adopting.** `Tensor.DeviceBuffer()` lends the buffer of a resident float32 tensor; the tensor keeps owning it, so do not release it yourself. `nn.NewDeviceTensor(shape, buffer)` wraps a buffer as a tensor that owns it, and leaves the buffer with you when it returns an error. A buffer lent by another tensor must not be adopted, or it is released twice.
+- **Host fallback.** `Custom` does not choose between a host and a device implementation. If a program must also run without a GPU, check `x.Device().ID` yourself and compute the host result in your own code.
+
 `BackwardFrom(output, upstream)` starts the reverse pass from any tensor an
 operation on the tape produced, seeded with an upstream gradient of the same
 shape, for a loss that is computed outside the tape:
@@ -568,6 +634,20 @@ exact, and checking that the error bound of that sum cannot reach the midpoint
 between two float32 values; only the sums that come too close are added again
 exactly in a wide integer register. The result is the same either way.
 
+On a device, move the topology with `To` like the tensors, on a tape in
+`accel.PrecisionFloat32Rounded`. The output and both gradients stay on the
+device and are the same bits as on the host:
+
+```go
+dgraph, _ := graph.To(dev)   // one upload; the zero Device returns graph itself
+defer dgraph.Release()       // the copy is yours to release, like a tensor's
+dstate, _ := state.To(dev)
+incoming, err := tape.EdgeSum(dgraph, dw, dstate)
+```
+
+Tensors on a device with a topology still on the host are refused with an
+error that names `To`; host tensors with a moved topology run on the host.
+
 ### Training toolkit
 
 The tape also provides mean-reduced `MSELoss(pred, target)` and fused,
@@ -592,8 +672,9 @@ if err := tape.SGDMomentum(0.01, 0.9); err != nil { log.Fatal(err) }
 `initialRate*(1+cos(pi*step/tMax))/2`, with `LR(0)` equal to the initial
 rate. Read the scheduled rate before the optimizer step, then advance the
 schedule after it, matching `torch.optim.lr_scheduler.CosineAnnealingLR`.
-`ClipGradNorm(maxNorm)` computes one global L2 norm over all tracked gradients,
-scales every gradient when needed, and returns the pre-clip norm.
+`ClipGradNorm(maxNorm)` computes one global L2 norm over the gradients of the
+parameters that are not frozen, scales those gradients when needed, and returns
+the pre-clip norm. A frozen parameter's gradient takes no part and is not scaled.
 
 Dropout is a training wrapper using the tape-owned seeded RNG. Use
 `nn.NewTape(seed)` when a reproducible mask is needed; kept values are scaled
@@ -624,6 +705,7 @@ b2, _ := tape.Param(weights["b2"]) // [10]
 for epoch := 0; epoch < 5; epoch++ {
 	order := rng.Perm(len(trainLabels))
 	for start := 0; start < len(order); start += 128 {
+		tape.Clear()
 		input, labels := makeBatch(trainImages, trainLabels, order, start, 128)
 		hidden, _ := tape.MatMul(input, w1.Value())
 		hidden, _ = tape.Add(hidden, b1.Value())
@@ -640,9 +722,9 @@ for epoch := 0; epoch < 5; epoch++ {
 The repository's convergence proof keeps data loading and seeded initialization
 test-side, so `nn` does not add a public dataset or random-initialization API.
 
-AMSGrad and device training are not part of this API. The tape is intended for
-the fixed-weight CPU training path; the inference kernels and ONNX graph runner
-remain unchanged.
+AMSGrad is not supported. The tape supports host training and the resident
+operations described in [Training on the device](#training-on-the-device).
+The inference kernels and ONNX graph runner remain unchanged.
 
 CNN training uses the same tape and parameter flow. Mark convolution, batch
 normalization affine, and linear weights with `Param`, then compose the
@@ -756,6 +838,8 @@ mis-shaped names return an error.
 `SaveSafeTensors` writes a deterministic, contiguous SafeTensors file for
 `F32`, `I64`, and `BOOL` tensors. Names are sorted before the header and data
 region are written, so saving the same map twice produces identical bytes.
+Scalar shapes `[]` contain one value; a shape with any zero dimension contains
+no values. Both round-trip through SaveSafeTensors and LoadSafeTensors.
 
 `Sequential.SaveWeights` uses torch `nn.Sequential` names, includes
 `BatchNorm2D`'s `running_mean` and `running_var`, and transposes Dense weights
@@ -779,7 +863,187 @@ before its classifier, and evaluates all 10,000 test images: mean losses are
 `0.364155` and `0.110628`, with test accuracy rising from `95.42%` to `97.27%`
 in two epochs.
 
+### Resuming a custom training loop
+
+`Tape.SaveOptimizerState(w io.Writer, named map[string]*Parameter) error`
+exports all built-in optimizer slots. `Tape.LoadOptimizerState(r io.Reader,
+named map[string]*Parameter) error` restores them. Both methods require exactly
+one nonempty, valid UTF-8 name per tape parameter. Use `model.NamedParameters()`
+for Sequential, or a stable map such as `map[string]*nn.Parameter{"encoder.weight": w}`
+for a custom loop. A name must refer to the same parameter and internal shape
+after restart; adding or reordering Sequential layers can change their names.
+Matching names and shapes cannot prove that two models have the same structure
+or parameter meanings; the caller must ensure both still match.
+
+Save weights and optimizer state at the same completed update, with training
+paused. Restore both into a newly built model, then continue at the saved next
+batch with the same optimizer arguments and precision. The example uses
+`bytes.Buffer`; persist each returned byte slice as part of the same checkpoint.
+Imports are `bytes`, `fmt`, and `github.com/HazelnutParadise/insyra/nn`.
+
+```go
+func saveCheckpoint(tape *nn.Tape, model *nn.Sequential) ([]byte, []byte, error) {
+    var weights, state bytes.Buffer
+    if err := model.SaveWeights(&weights); err != nil {
+        return nil, nil, err
+    }
+    if err := tape.SaveOptimizerState(&state, model.NamedParameters()); err != nil {
+        return nil, nil, err
+    }
+    return weights.Bytes(), state.Bytes(), nil
+}
+
+func resumeCheckpoint(weights, state []byte) (*nn.Tape, *nn.Sequential, error) {
+    tape := nn.NewTape(42)
+    model, err := nn.NewSequential(tape, nn.Dense(2, 1)) // same model as the saved run
+    if err != nil {
+        tape.Close()
+        return nil, nil, err
+    }
+    tensors, err := nn.LoadSafeTensors(bytes.NewReader(weights))
+    if err == nil {
+        err = model.LoadWeights(tensors)
+    }
+    if err == nil {
+        err = tape.LoadOptimizerState(bytes.NewReader(state), model.NamedParameters())
+    }
+    if err != nil {
+        tape.Close()
+        return nil, nil, fmt.Errorf("resume checkpoint: %w", err)
+    }
+    return tape, model, nil // caller defers tape.Close() and resumes its training loop
+}
+```
+
+For rounded training, set `accel.PrecisionFloat32Rounded` or
+`accel.PrecisionFloat32` on the new tape before loading. Those two run the same
+Adam, so either reads a file the other saved; a file from an exact tape and one
+from a float32 tape are refused by the other.
+Resident Adam/AdamW moments are read back for saving and uploaded into new
+buffers for restoration. Rounded checkpoints can move between host and device.
+For custom resident loops, save each parameter's `Value().ToHost()` with
+`SaveSafeTensors`, restore those tensors onto the target device, mark them with
+`Param`, then load optimizer state. `Sequential.SaveWeights` remains host-only.
+Momentum SGD remains host-only.
+
+A sparse recurrent network saves its `EdgeTopology` as well, because its
+weights are one value per edge in edge order: weights restored against the same
+edges in a different order would be wrong with no error. `SaveEdgeTopology`
+writes the node count and the edge list as a versioned SafeTensors file, and a
+topology on a device writes the same bytes as its host original without reading
+anything back. `LoadEdgeTopology` checks the version and the tensors' shapes
+before reading their data, checks every index, and returns a host topology to
+move with `To`. `Equal` reports the same node count and the same edges in the
+same order, wherever each copy lives. Save everything at the same completed
+step, and restore in this order:
+
+```go
+graph, err := nn.LoadEdgeTopology(topologyFile)
+if err == nil && !graph.Equal(rebuilt) { // only if you rebuild the graph from your own source
+    err = errors.New("the checkpoint's graph is not this graph")
+}
+weights, _ := nn.LoadSafeTensors(weightsFile) // saved from w.Value().ToHost()
+state, _ := nn.LoadSafeTensors(stateFile)     // the recurrent state the next step starts from
+dgraph, _ := graph.To(dev)
+dweights, _ := weights["w"].To(dev)
+s, _ := state["state"].To(dev)
+w, _ := tape.Param(dweights)
+err = tape.LoadOptimizerState(optimizerFile, map[string]*nn.Parameter{"w": w})
+```
+
+The next step then has the same bits as the run that saved them, in a new
+process or on the host.
+
+Adam and AdamW share the same moments and step counter. Momentum velocity is a
+separate slot, so switching between those optimizers preserves both histories.
+Loading uninitialized slots removes old optimizer state. Loading never changes
+weights, gradients, graph history or freeze settings. Batch order, schedules,
+hyperparameters and custom optimizer state must be checkpointed by the caller
+when needed. The random numbers `Tape.Dropout` draws cannot be resumed: a resumed
+tape starts its masks again from its seed, so a run that uses dropout does not
+continue bit for bit. In the default precision,
+continuation promises identical bits under the same arithmetic/platform; the
+rounded built-in path also defines identical host/device arithmetic.
+
+Loading validates the entire file and stages all device allocations before
+changing any optimizer slot. Unsupported versions, unknown/missing names or
+slots, aliases, foreign parameters, incompatible shapes/dtypes/precision,
+non-finite values, negative second moments and invalid counters return an error
+with every parameter unchanged. Save validates state before writing; I/O errors
+can leave a partial output stream, so publish a completed checkpoint only after
+both writes succeed. Do not train, move tensors or call Close concurrently with
+Save/Load.
+
+Before reading tensor data, Load checks the header's names, wire dtypes, shapes
+and offsets against the registered parameters. The header budget is derived
+from their encoded names and ranks, with a 64 KiB allowance for metadata and
+whitespace; headers exceeding that budget are refused before allocation. The
+payload length follows only from validated slots and parameter sizes. Load reads
+exactly that payload and at most one extra byte to reject trailing input, then
+decodes it without buffering a second copy of the whole file. Existing writer
+output fits these limits; unusually large extra metadata or padding may not.
+
+#### Optimizer-state format, version 2
+
+The file is a deterministic [SafeTensors file](https://github.com/safetensors/safetensors#format).
+Its header's `__metadata__` holds `insyra.optimizer_state.version` (`"2"`) and
+`insyra.optimizer_state.precision` (`"exact"`, or `"float32"` for both
+`Float32` and `Float32Rounded`). Load reads the version before anything else,
+so a file from a newer release is reported as an unsupported version. Steps
+use binary I64, and moments/velocity use binary little-endian F32. Float values
+never pass through JSON numbers. For each parameter, `P` is its UTF-8 name
+encoded with Go's `base64.RawURLEncoding`, with no padding; `/` separates it
+from the slot name.
+
+| Tensor key | Dtype and shape | Meaning |
+| --- | --- | --- |
+| `P/shape` | I64 vector of length rank | Parameter's internal dimensions, including an empty vector for a scalar |
+| `P/step` | I64 scalar | Adam step, from 0 through 9223372036854775807 |
+| `P/adam_m`, `P/adam_v` | F32, parameter shape | First and second moments, present together when step is positive |
+| `P/velocity` | F32, parameter shape | Optional momentum state |
+
+Every parameter has shape and step tensors, even before its first update.
+Absent moments require step zero.
+Every stored state value must be finite and second moments must be nonnegative.
+F16/BF16 wire tensors are refused rather than widened. Moments use the layout
+of `Parameter.Value()`, including Dense's internal `[in,out]`, without the
+transpose used by `Sequential.SaveWeights`.
+
+#### Clearing graphs and freezing parameters
+
+`tape.Clear()` discards recorded operations while preserving parameter values
+and optimizer state, and discards the gradients too. Pass `ClearOptions` to a
+call that should keep the last parameter gradients usable:
+
+```go
+tape.Clear(nn.ClearOptions{KeepGradients: true}) // releases graph history and intermediate gradients
+// Parameter.Grad and the tape's optimizers still see the parameter gradients.
+tape.Clear() // discards all gradients
+```
+
+The options apply to that call only. More than one options value clears
+everything and makes the tape unusable: every later `Param`, `Backward` and
+`BackwardFrom` returns that error. Retention does not
+accumulate gradients across Backward calls: the next successful Backward
+replaces them. A retained gradient reused as an input to a later graph stays
+alive through repeated Backward calls on that graph, and is released when Clear
+discards its last use. Close always releases retained device gradients.
+
+`parameter.SetFrozen(true)` makes every built-in optimizer skip that parameter,
+including stale momentum and AdamW weight decay. `GetFrozen()` reports the flag.
+Moments, velocity and step stay unchanged until `SetFrozen(false)` resumes
+updates. Backward still computes its gradients; explicit caller-managed
+`Parameter.Update` calls still write it. Freeze flags are caller policy and are
+not part of the optimizer-state file.
+
 ## Supported operators
+
+`MatMul` supports empty dimensions: multiplying `[m,0]` by `[0,n]`
+returns `[m,n]` zeros when that output can be allocated. `MatMul` and `Gemm`
+return errors for output-size overflow or runtime allocation-size refusal.
+`MatMul` validates before optional device dispatch and completes empty outputs
+without empty-row loops or per-batch offset arrays. Valid empty SafeTensors
+remain readable, including when another dimension is large.
 
 | Operator | Notes |
 | --- | --- |
@@ -905,10 +1169,11 @@ this package exists for. Choose accordingly:
 - **Use `nn`** when the model runs inside a Go program with zero
   non-Go dependencies, when auditability matters — every operator and
   gradient here is verified against `onnxruntime`, PyTorch, and finite
-  differences, and the parallel and GPU paths are bit-identical to the
-  serial CPU reference — or when the workload is modest (small models,
+  differences, and parallel CPU results match the serial reference — or when the workload is modest (small models,
   batch scoring, embedded scoring next to `ml`). The default GPU path
-  narrows the largest matrix products.
+  narrows the largest matrix products under the platform conditions in
+  [Device MatMul](#device-matmul); rounded built-in training defines matching
+  host/device arithmetic separately.
 - **Use ONNX Runtime** (or another native runtime) when inference
   throughput or latency is the requirement. The numbers above are the
   honest distance.

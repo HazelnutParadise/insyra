@@ -126,6 +126,9 @@ Nothing else released reads that choice yet. `ExecuteNearestExact` sets its devi
 | --- | --- | --- |
 | `ExecuteNearestExact` | the M nearest query points per row, in `float64` | The device narrows, the host decides. Exactly the `float64` answer. |
 | `DeviceMatMul` | 2-D `float32` matrix product | Returns an error for the caller's exact CPU fallback and records device status in `accel.Default().Report()`. |
+| `RoundedEdgeSum`, `RoundedEdgeSumGradValues`, `RoundedEdgeSumGradWeights` | sums along the edges of a `DeviceEdgeTopology`, on resident buffers shaped `[batch, nodes]` | Each output is the exact sum of its products rounded once, the bits `nn.EdgeSum` gives on the host. `NewDeviceEdgeTopology` uploads the edge list once; `Release` frees it. |
+| `RoundedTanh` | `tanh` of each element of a resident buffer | The bits `nn.Tanh` gives on the host, for every float32 input. |
+| `RoundedTanhGrad` | the gradient of `tanh` from its output and the upstream gradient | `RN(upstream · RN(1 − RN(y·y)))`, each step rounded once and an exactly-zero result `+0`, the bits `nn`'s `PrecisionFloat32Rounded` tape gives on the host. |
 
 Three other operations existed and were removed once measured against a host using every core it has: a column sum at 0.7x, a squared-distance matrix whose readback grew with the answer, and a single-precision nearest query no `float64` caller could use. Nothing is added back without that measurement.
 
@@ -181,6 +184,47 @@ if !result.Accelerated {
 ```
 
 Two cases deliberately return nothing instead. A dataset nothing can read — `dtype-not-eligible`, `workload-unsupported` — has no answer to give, and the reason says so. And strict GPU mode returns an error rather than falling back, which is the whole point of asking for it.
+
+## Your own kernels on resident buffers
+
+A program that has its own GPU code can run it on the same buffers Insyra's resident tensors live in, so a training step never crosses the host. `accel.NewKernel` takes a WGSL compute shader and `accel.Submit` launches it on `DeviceBuffer`s:
+
+```go
+k, err := accel.NewKernel(accel.KernelConfig{
+	Name: "double", ReadOnly: 1, ReadWrite: 1,
+	WGSL: `
+struct Params { n: u32, p1: u32, p2: u32, p3: u32, }
+@group(0) @binding(0) var<storage, read> a: array<f32>;
+@group(0) @binding(1) var<storage, read_write> b: array<f32>;
+@group(0) @binding(2) var<uniform> p: Params;
+@compute @workgroup_size(64)
+fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
+    if (gid.x < p.n) { b[gid.x] = a[gid.x] * 2.0; }
+}`,
+})
+if err != nil { log.Fatal(err) }
+bound, err := k.Bind([]*accel.DeviceBuffer{in}, []*accel.DeviceBuffer{out}) // once
+if err != nil { log.Fatal(err) }
+defer bound.Release()
+err = accel.Submit(accel.Dispatch{
+	Binding: bound, Params: [16]uint32{uint32(in.Len())}, Workgroups: [3]uint32{uint32(in.Len()+63) / 64, 1, 1},
+})
+```
+
+- **Bindings.** Group 0 holds `ReadOnly` read-only storage buffers (bindings `0` to `ReadOnly-1`), then `ReadWrite` read-write ones, then one uniform of sixteen `u32` (64 bytes). The entry point is `main`. The source is compiled as written, with none of Insyra's WGSL before it.
+- **Bind once, launch many times.** `Kernel.Bind(reads, writes)` ties a kernel to its buffers, compiles it, and builds its bind group once; every `Submit` of that `Binding` reuses it, and all the dispatches of one `Submit` read their `Params` from one shared ring through a dynamic offset. A launch therefore allocates nothing. The ring drains the queue only when it is used up, every 4096 dispatches. Create a `Kernel` and its `Binding`s once and reuse them: a `Kernel` keeps its compiled pipeline for the life of the process, and `Binding.Release` frees a binding's bind group when you are done (the buffers stay with their owners).
+- **Order.** `Submit` puts all its dispatches (at most 4096) into one submission, in order, so each sees what the ones before it wrote. Insyra's own resident operations (`RoundedMatMul`, the tape's resident `MatMul`, `AdamW`, …) go through the same queue and lock, so a built-in operation followed by `Submit`, or the other way round, needs no synchronisation between them. Batching matters: on an Apple M3, 168 trivial dispatches took 3.7 ms in one `Submit` and 23.8 ms as 168 separate calls.
+- **Nothing half-submitted.** `Bind` refuses the wrong number of buffers, a nil or released buffer, a buffer on the host or on another device, a buffer both read and written (or written twice), and more storage buffers than the device allows; a shader that does not compile fails there with `ErrShaderCompile`. `Submit` sends nothing when any dispatch has a released binding or a binding whose buffer was released, bindings on different devices, or a workgroup count of zero or past the device's limit.
+- **What the device allows.** `accel.ResidentLimits()` reports how many storage buffers a kernel may bind (8 on Metal, usually 16 or more on Vulkan, 64 on DirectX 12), the largest buffer, the most workgroups per dimension and the most invocations per workgroup. A buffer larger than the limit cannot be created. Optional shader features such as `f16` or subgroups are not enabled on the device.
+- **Indices and other 32-bit data.** `accel.NewBitsBuffer(device, []uint32)` and `DeviceBuffer.BitsToHost()` move bit patterns unchanged, for buffers a kernel reads as `u32` or `i32`.
+- **Updating a buffer in place.** `DeviceBuffer.Write`, `WriteBits` and `Zero` overwrite a whole buffer without allocating a new one. Each first waits for every kernel already submitted, so a kernel never sees a half-written buffer, and a loop that rewrites inputs every step waits once per call.
+- **No device.** `Submit` only runs on a device. When `accel.DefaultDevice` is the host, your program runs its own host code instead.
+
+**Precision.** Insyra cannot check a kernel of your own. Its arithmetic is whatever the device does with your `f32` code, and WGSL lets a GPU contract, reassociate and flush subnormals, so the same kernel may return different bits on different devices. A tape that runs one therefore uses `accel.PrecisionFloat32` (see [Custom operations on the device](nn.md#custom-operations-on-the-device)), the mode that says results depend on the device; `PrecisionFloat32Rounded` stays the promise of Insyra's own kernels.
+
+**Out-of-bounds accesses are contained on Metal and Vulkan.** A kernel can only reach the buffers it is given, and an index past the end of one does not reach another: on Metal and Vulkan a read past the end returns zero and a write past the end does nothing (on Vulkan, Insyra compiles a caller's kernel with bounds checks, since the backend it uses does not turn the device's protection on). Still check your indices: a skipped write is a silent wrong answer. DirectX 12 was not checked. On Windows a single dispatch that runs for about two seconds is stopped by the operating system, so keep each dispatch well under one.
+
+**A lost device.** The driver can reset the GPU, the operating system stops a dispatch that runs about two seconds or more on Windows, and an adapter can be removed. Everything made on the device is then gone. The call that meets the loss returns an error for which `errors.Is(err, accel.ErrDeviceLost)` is true, and its `ResidentError` carries the reason `device-lost`. Every `DeviceBuffer` and `Binding` made before the loss keeps returning that error, even though `Released` now reports true. The next call that needs a device tries to open a new one, which is what WebGPU specifies for `GPUDevice.lost`: a lost device never works again, and the application requests a new adapter and device. When the new device opens, create new buffers (upload the data again from the host copy you kept), bind the same `Kernel`, which recompiles itself, and submit again. A driver can also refuse: on an NVIDIA GT 1030 with Vulkan, `vkCreateDevice` failed in the same process for as long as it was retried, so the call reports the reason `no-accelerator` and GPU work stays unavailable until the program restarts. Insyra's own operations need nothing from you: they return the CPU result either way.
 
 ## Still Not Implemented
 
@@ -258,3 +302,4 @@ func main() {
 - `accel devices`, `accel cache` and `accel plan` inspect the runtime; none of them executes anything. The command that did was removed with the operations it invoked.
 - `accel cache` is the one inspector that first projects the session's own DataList and DataTable variables into the device cache and only then renders the snapshot, so what it lists is the cache including the columns the CLI just loaded. `accel devices` and `accel plan` do not project anything.
 - Execution cost figures are only reported when something actually ran on a device.
+- Insyra's own GPU kernels are compiled the first time a process needs them, which took from 40 ms to 1.8 s each on a cold driver cache. To keep that off the first computation, the first resident buffer made on a device (the first tensor moved to it, for example) starts compiling all of them in the background. A computation that needs a kernel the background has not reached yet waits for at most one other kernel to finish compiling. Your own kernels are compiled when you first launch them.

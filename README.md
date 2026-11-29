@@ -63,6 +63,23 @@ tape.Backward(loss)
 tape.AdamW(1e-3, 1e-2)
 ```
 
+## Taiwan Market Data with Fugle
+
+Already a [Fugle](https://developer.fugle.tw) market data user? Bring your API key to Insyra and every answer comes back as a `DataTable`, ready to filter, chart, model, or backtest in Go, with no conversion step. The methods follow the names of Fugle's Python SDK, so `stock.intraday.quote` becomes `client.Stock.IntradayQuote`:
+
+- **Stocks**: intraday quotes, candles, trades and volumes, historical candles over any range, price statistics, market-wide snapshots (movers and most active), technical indicators, dividends and other corporate actions, and ownership data (institutional trades, ETF holdings, director holdings, shareholding distribution).
+- **Futures and options**: intraday products, contracts, quotes and candles, plus historical candles and daily data.
+
+```go
+client, err := datafetch.Fugle(datafetch.FugleConfig{APIKey: os.Getenv("FUGLE_API_KEY")})
+bars, err := client.Stock.HistoricalCandles("2330", datafetch.FugleHistoricalCandlesOptions{
+    From: time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC), To: time.Date(2025, 12, 31, 0, 0, 0, 0, time.UTC),
+})
+bars.Show() // date, open, high, low, close, volume, ...
+```
+
+Rate limits, plan errors and long ranges are handled for you. **[See the Fugle guide](/Docs/datafetch.md#fugle)**
+
 ## AI / Agent Skills
 
 This repository includes **agent skills**:
@@ -187,6 +204,26 @@ CSV setup -> DataTable loading -> CCL enrichment -> sorting -> KPI aggregation -
   ```sh
   go get -u github.com/HazelnutParadise/insyra/allpkgs@latest
   ```
+
+### Container Image
+
+Every release also ships as a ready-to-use container image, so you can start analysing data without installing Go or Insyra:
+
+- **The Insyra CLI, ready to run.** The REPL, one-shot commands and `.isr` scripts work as soon as the container starts.
+- **A complete Go toolchain.** Build and run your own Go analysis program that imports Insyra with `go run .`.
+- **Uses the host's GPU.** On Linux with an NVIDIA, AMD or Intel GPU, `accel` speeds up the operations it supports; without one, everything runs on the CPU with the same results.
+- **One image per release.** Each tag holds exactly that release's CLI, so an analysis can be rerun later on the same version.
+
+```sh
+# Open the REPL with the current directory mounted at /work
+docker run --rm -it -v "$PWD":/work ghcr.io/hazelnutparadise/insyra:<version>
+
+# Run a script, or your own Go program, with the GPU (Linux + NVIDIA)
+docker run --rm --gpus all -v "$PWD":/work ghcr.io/hazelnutparadise/insyra:<version> insyra run job.isr
+docker run --rm --gpus all -v "$PWD":/work ghcr.io/hazelnutparadise/insyra:<version> go run .
+```
+
+See [Docs/container.md](/Docs/container.md) for tags, GPU setup and the hosts that can pass a GPU through.
 
 ### Quick Example
 
@@ -319,30 +356,6 @@ The `DataTable` structure provides a tabular data representation, allowing for t
 
 **You can also convert between DataTables and CSV files with simply one line of code, enabling seamless integration with external data sources.**
 
-## Error Handling (instance-level)
-
-Both `DataList` and `DataTable` support instance-level error tracking for fluent/chained operations. Use `Err()` to obtain the last error on the instance (returns `*ErrorInfo` or `nil`) and `ClearErr()` to clear it.
-
-Example:
-
-```go
-// DataList example
-dl := insyra.NewDataList(1,2,3).Sort().Reverse()
-if err := dl.Err(); err != nil {
-    fmt.Println("Error:", err.Message)
-    dl.ClearErr()
-}
-
-// DataTable example (pseudo-args shown)
-dt := insyra.NewDataTable(insyra.NewDataList(1), insyra.NewDataList(2)).SortBy(/*config*/)
-if err := dt.Err(); err != nil {
-    fmt.Println("Error:", err.Message)
-    dt.ClearErr()
-}
-```
-
-For more details, see the **[DataList Documentation](/Docs/DataList.md)** and **[DataTable Documentation](/Docs/DataTable.md)**.
-
 ### [Column Calculation Language (CCL)](/Docs/CCL.md)
 
 **Insyra** features a powerful **Column Calculation Language (CCL)** that works just like Excel formulas!
@@ -390,6 +403,30 @@ For a complete guide to CCL syntax and features, see the **[CCL Documentation](/
 
 For a complete list of DataTable methods and features, please refer to the **[DataTable Documentation](/Docs/DataTable.md)**.
 
+## Error Handling (instance-level)
+
+Both `DataList` and `DataTable` support instance-level error tracking for fluent/chained operations. Use `Err()` to obtain the last error on the instance (returns `*ErrorInfo` or `nil`) and `ClearErr()` to clear it.
+
+Example:
+
+```go
+// DataList example
+dl := insyra.NewDataList(1,2,3).Sort().Reverse()
+if err := dl.Err(); err != nil {
+    fmt.Println("Error:", err.Message)
+    dl.ClearErr()
+}
+
+// DataTable example (pseudo-args shown)
+dt := insyra.NewDataTable(insyra.NewDataList(1), insyra.NewDataList(2)).SortBy(/*config*/)
+if err := dt.Err(); err != nil {
+    fmt.Println("Error:", err.Message)
+    dt.ClearErr()
+}
+```
+
+For more details, see the **[DataList Documentation](/Docs/DataList.md)** and **[DataTable Documentation](/Docs/DataTable.md)**.
+
 ## Exact Decimals
 
 When a number has to stay exact — money, rates, anything where `0.1 + 0.2` must be `0.3` — use [`github.com/TimLai666/go-decimal`](https://github.com/TimLai666/go-decimal). It is the decimal type Insyra is built around: every [`finance`](/Docs/finance.md) function takes and returns it, and a Parquet `Decimal128` column reads as it.
@@ -422,14 +459,17 @@ How a cell treats a decimal (it sorts by value, but `Mean` and `Sum` need it con
 | **[plot](/Docs/plot.md)** | Data visualization wrapping [go-echarts](https://github.com/go-echarts/go-echarts). |
 | **[gplot](/Docs/gplot.md)** | Static charts via [gonum/plot](https://github.com/gonum/plot) — fast, no Chrome, supports function plots. |
 | **[csvxl](/Docs/csvxl.md)** | Work with Excel and CSV files (e.g. convert CSV to Excel). |
+| **[excel](/Docs/excel.md)** | Read an Excel sheet into a `DataTable` and write a `DataTable` as a sheet; kept out of the core so programs that do not need Excel do not compile it. |
+| **[preprocess](/Docs/preprocess.md)** | Scale numeric columns, encode categorical columns and fill missing values with parameters fitted on training data, then apply them to a test set. |
 | **[parquet](/Docs/parquet.md)** | Apache Parquet read/write, deeply integrated with `DataTable`/`DataList`; streaming, column-level reads, CCL filtering. |
+| **[arrowipc](/Docs/arrowipc.md)** | Read-only Arrow IPC file / Feather V2 schema inspection and cancellable DataTable batch reading. |
 | **[mkt](/Docs/mkt.md)** | Marketing analytics: RFM, Customer Activity Index, and market-basket analysis. |
 | **[finance](/Docs/finance.md)** | High-precision fixed-point finance: TVM, NPV/IRR, depreciation, bond pricing, and amortization schedules. |
 | **[quant](/Docs/quant.md)** | Quantitative finance for strategy/backtest evaluation: Sharpe ratio, VaR/CVaR, Sortino and Calmar ratios, max drawdown, annualized return, market beta/CAPM, European option pricing and greeks, implied volatility, multi-factor attribution, PBO (CSCV), Deflated Sharpe Ratio, walk-forward validation, block-bootstrap path simulation with percentile bands, and mean-variance portfolio optimization with an efficient-frontier sweep. |
 | **[quant/ta](/Docs/quant-ta.md)** | Technical-analysis tools to test, not to trust: moving averages, MACD, KD, RSI, Bollinger bands, ATR, volume and breadth indicators, turning points and regimes, chart patterns, gaps and a shuffled-price control, with what our own study found about them |
 | **[py](/Docs/py.md)** | Run Python from Go with no manual environment setup; pass variables both ways. |
 | **[pd](/Docs/pd.md)** | Pandas-like `DataFrame` helpers built on `gpandas`, with `DataTable` conversion. |
-| **[datafetch](/Docs/datafetch.md)** | Easy data fetching: Google Maps store reviews, Yahoo Finance, Taiwan reverse geocoding, and TWSE/TPEx stock data. |
+| **[datafetch](/Docs/datafetch.md)** | Easy data fetching: Google Maps store reviews, Yahoo Finance, Fugle market data, Taiwan reverse geocoding, and TWSE/TPEx stock data. |
 | **[lpgen](/Docs/lpgen.md)** | Generate linear programming (LP) models and export them as `.lp` files. |
 | **[lp](/Docs/lp.md)** | Fully automatic LP solver using [GLPK](https://www.gnu.org/software/glpk/). |
 | **[engine](/engine/README.md)** | Re-exports selected Insyra internals for reuse in other projects. |

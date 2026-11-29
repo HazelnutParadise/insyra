@@ -2,9 +2,7 @@
 
 ## Purpose
 A sparse edge-sum operation for graphs given as edge lists: each node sums its weighted incoming edges without a dense N×N matrix, with a reverse rule for the edge weights and the node values. Every output and gradient is the correctly rounded exact sum of its products, which does not depend on how the work is split and which a device kernel can reproduce bit for bit.
-
 ## Requirements
-
 ### Requirement: An edge topology is validated once and never changes
 
 `NewEdgeTopology(nodes, sources, targets)` SHALL refuse a non-positive `nodes`, `sources` and `targets` of different lengths, and any index outside `[0, nodes)`, naming the offending edge. It SHALL copy the slices it is given, so changing them afterwards does not change the topology. An empty edge list SHALL be allowed.
@@ -47,11 +45,11 @@ A sparse edge-sum operation for graphs given as edge lists: each node sums its w
 
 ### Requirement: A device edge sum is earned by measurement and matches the CPU bit for bit
 
-No production device kernel for `EdgeSum` SHALL exist until a recorded measurement shows the device faster than the all-core CPU at the measured sizes, with every upload and readback counted, and shows a kernel whose results are bit-identical to the CPU's. The measurement and its verdict SHALL be recorded in `delivery-status.md`.
+No production device kernel for `EdgeSum` SHALL exist until a recorded measurement shows the device faster than the all-core CPU at the measured sizes, with every upload and readback counted, and shows a kernel whose results are bit-identical to the CPU's. The measurement and its verdict SHALL be recorded in a record under `engineering/decisions/`.
 
 #### Scenario: The device is measured before a kernel is proposed
 - **WHEN** a device path for `EdgeSum` is proposed
-- **THEN** `delivery-status.md` already records device and all-core CPU times per size and the bit-for-bit comparison of the kernel against the CPU
+- **THEN** a record under `engineering/decisions/` already records device and all-core CPU times per size and the bit-for-bit comparison of the kernel against the CPU
 
 #### Scenario: The device cannot match the CPU order
 - **WHEN** a kernel is not bit-identical to the CPU's result
@@ -80,6 +78,7 @@ The result of `EdgeSum` SHALL NOT depend on the order of the edges, the order of
 #### Scenario: Edge order does not matter
 - **WHEN** the same edges are given to `NewEdgeTopology` in a different order, with their weights permuted to match
 - **THEN** every output is bit-identical
+
 ### Requirement: The reverse rule is the exact sum too
 
 `Tape.EdgeSum` SHALL record the operation so that the gradient of `values[..., s]` is the sum over edges with source `s` of `weights[e]·upstream[..., targets[e]]`, and the gradient of `weights[e]` is the sum over the batch of `upstream[b, targets[e]]·values[b, sources[e]]`, each gradient the correctly rounded exact sum of its products under the same rules as the forward pass.
@@ -91,3 +90,55 @@ The result of `EdgeSum` SHALL NOT depend on the order of the edges, the order of
 #### Scenario: Gradients against an exact oracle
 - **WHEN** the tape's gradients are compared with the `math/big` exact sums of their products rounded to float32
 - **THEN** they are bit-identical
+
+### Requirement: EdgeSum runs on a device with the host's bits
+
+`Tape.EdgeSum` on weights and values on one device, on a tape in `accel.PrecisionFloat32Rounded`, SHALL run on that device when the topology was moved there with `EdgeTopology.To`, and its output and both gradients SHALL stay on the device and equal the host's bits. Device operands with a topology on the host SHALL be refused with an error that names `To`, and a released topology SHALL be refused.
+
+#### Scenario: Same bits as the host
+
+- **WHEN** a topology, weights and values with cancelling, subnormal, overflowing, NaN, infinite and signed-zero entries run through `Tape.EdgeSum` and its backward pass on a device and on the host
+- **THEN** the output, the weight gradient and the value gradient have the same bits
+
+#### Scenario: Topology left on the host
+
+- **WHEN** weights and values are on a device and the topology is not
+- **THEN** `Tape.EdgeSum` returns an error saying to move the topology with `To`
+
+#### Scenario: Moving to the host
+
+- **WHEN** `EdgeTopology.To` is given the zero Device
+- **THEN** it returns the topology itself, and `Release` does nothing
+
+### Requirement: An edge topology saves and loads with every check before it is built
+
+`nn.SaveEdgeTopology` SHALL write a topology's node count and edge list, in edge order, as a versioned SafeTensors file, the same bytes for a topology on a device as for its host original, reading nothing from the device. `nn.LoadEdgeTopology` SHALL check the format version and every tensor's dtype and shape before reading the data, SHALL read no more data than the file holds, and SHALL check every index before returning a host topology.
+
+#### Scenario: A round trip
+- **WHEN** a topology is saved and loaded
+- **THEN** the loaded topology is `Equal` to it and saves the same bytes
+
+#### Scenario: A bad file
+- **WHEN** the file is empty, truncated, followed by data, from another format or version, or names an unknown, missing or mistyped tensor, an index outside the nodes, or no nodes
+- **THEN** `LoadEdgeTopology` returns an error and no topology
+
+#### Scenario: A header that claims more data than the file holds
+- **WHEN** the header describes a billion edges and the file holds a few bytes
+- **THEN** the load fails after reading what the file holds, without allocating what the header claims
+
+### Requirement: Equal compares the edges in order
+
+`(*EdgeTopology).Equal` SHALL report whether two topologies have the same node count and the same source and target at every edge index, and SHALL NOT compare where they live. Two nil topologies SHALL be equal and a nil one SHALL equal no other.
+
+#### Scenario: The same edges in another order
+- **WHEN** two topologies hold the same edges with two of them swapped
+- **THEN** `Equal` reports false
+
+### Requirement: A resident recurrent run continues in a new process
+
+A sparse recurrent run on a device that saves its topology, weights and state through `ToHost`, and its optimizer state, at a completed step SHALL continue in a new process, restored in the order topology, weights and state, optimizer state, to the same bits it would have reached without stopping, and SHALL reach the same bits when resumed on the host.
+
+#### Scenario: Three steps, a restart, four steps
+- **WHEN** a resident `EdgeSum`, `Add`, `Tanh` and Adam run trains three steps, saves, and a new process restores it and trains four more
+- **THEN** its topology, weights, state and optimizer state equal those of seven uninterrupted steps byte for byte, and the same holds when the checkpoint resumes on the host
+

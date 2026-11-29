@@ -149,3 +149,196 @@ A float of 1e21 or more in magnitude, NaN and the infinities SHALL keep Go's def
 - **WHEN** a string function converts 1e21 to text
 - **THEN** the text is `1e+21`
 
+### Requirement: DAY, HOUR, MINUTE and SECOND warn that they change in 0.4
+
+`DAY`, `HOUR`, `MINUTE` and `SECOND` SHALL log one warning per process per function, naming 0.4 and `DUR(x, unit)`. Their results SHALL NOT change.
+
+#### Scenario: Many rows
+- **WHEN** `DAY(A)` is evaluated on many rows
+- **THEN** one warning is logged, and every result is what it was
+
+### Requirement: DUR expresses a duration in a unit
+
+`DUR(x, unit)` SHALL return `x` in `unit` as a number. `x` SHALL be a `time.Duration` or a string `time.ParseDuration` reads, with `d` and `w` also read as 24 and 168 hours. `unit` SHALL be required and be one of `day`, `hour`, `minute` or `second`, singular or plural, in any case.
+
+#### Scenario: A duration string
+- **WHEN** `DUR('36h', 'day')`, `DUR('1h30m', 'minute')` and `DUR('2d', 'hour')` are evaluated
+- **THEN** they give 1.5, 90 and 48
+
+### Requirement: DUR leaves an empty cell empty and refuses what it cannot read
+
+`DUR` SHALL return nil for a nil `x`. A number, which has no unit, and text it cannot read SHALL be an error naming the value.
+
+#### Scenario: A number and unreadable text
+- **WHEN** `DUR(36, 'hour')` and `DUR('soon', 'hour')` are evaluated
+- **THEN** each is an error naming the value
+
+### Requirement: Names removed in 0.4 warn once
+
+`TONUM`, `TOSTR` and `SUBSTR` SHALL log one warning per process per name, naming 0.4 and `VALUE`, `TEXT` and `MID`. Their results SHALL NOT change. `DAYOFMONTH` SHALL log no warning, because it has no replacement on 0.3.x.
+
+#### Scenario: Many rows
+- **WHEN** `TONUM(A)` is evaluated on many rows
+- **THEN** one warning is logged, and every result is what it was
+
+### Requirement: MOD and % warn where their answer changes in 0.4
+
+`MOD` and `%` SHALL log one warning per process the first time a non-zero remainder's sign differs from the second number's, naming 0.4 and both answers. Their results SHALL NOT change, and other inputs SHALL NOT warn.
+
+#### Scenario: Signs that differ
+- **WHEN** `MOD(7, 3)` and then `MOD(-7, 3)` are evaluated
+- **THEN** only the second warns, saying -1 becomes 2, and it still gives -1
+
+### Requirement: WEEKDAY, TRIM and COUNT warn about what changes in 0.4
+
+`WEEKDAY` SHALL warn once per process the first time it runs. `TRIM` SHALL warn once the first time a run of spaces stays inside its result. `COUNT` SHALL warn once the first time it counts text, a bool or `NaN`. Their results SHALL NOT change. `COUNTA` SHALL count every value that is not nil.
+
+#### Scenario: COUNT over text
+- **WHEN** `COUNT(A)` runs over a column holding numbers and text
+- **THEN** one warning names 0.4 and `COUNTA`, and the count is what it was
+
+### Requirement: TEXT and FORMAT_DATE read Go and Excel formats
+
+`TEXT` and `FORMAT_DATE` SHALL read a format written the Go way or the Excel way, deciding from the format alone: a Go `fmt` verb is Go; a digit from 1 to 9 is a Go date layout; `0` or `#` with no letters is an Excel number code; other text with letters is a date format.
+
+#### Scenario: Both spellings
+- **WHEN** `TEXT(1.5, '%.2f')`, `TEXT(1.5, '0.00')`, `FORMAT_DATE(d, '2006-01-02')`, `FORMAT_DATE(d, 'yyyy-mm-dd')`, `TEXT(d, '15:04')` and `TEXT(d, 'hh:mm')` are evaluated for 2024-03-09 14:05
+- **THEN** they give `1.50`, `1.50`, `2024-03-09`, `2024-03-09`, `14:05` and `14:05`
+
+### Requirement: An Excel number code rounds half away from zero
+
+An Excel number code SHALL round half away from zero on the shortest decimal text of the number. Go verbs SHALL keep their own rounding.
+
+#### Scenario: Ties
+- **WHEN** `TEXT(2.5, '0')` and `TEXT(1.005, '0.00')` are evaluated
+- **THEN** they give `3` and `1.01`
+
+### Requirement: A format that cannot be read is an error
+
+A date format holding an ASCII letter that is not a code, or no code at all, SHALL be an error naming it, and SHALL NOT come back as its own text. A value of the other kind than the format SHALL be an error. Under an Excel code or a date format, a nil value SHALL give nil.
+
+#### Scenario: A typo
+- **WHEN** `FORMAT_DATE(d, 'yyyy-qq')` is evaluated
+- **THEN** the error names `qq`
+
+#### Scenario: The wrong kind of value
+- **WHEN** `TEXT(1.5, 'yyyy')` is evaluated
+- **THEN** it is an error saying the value is not a date
+
+### Requirement: VALUE reads numbers as a spreadsheet displays them
+
+`VALUE` and `TONUM` SHALL read text with a trailing percent sign as that number divided by 100, and SHALL read commas that group digits in threes as thousands separators, with or without decimals. Text with misplaced commas, or a percent sign on anything but a plain decimal, SHALL give an empty result.
+
+#### Scenario: Percent and thousands
+
+- **WHEN** the text is `10%`, `12.3%` or `1,234.5`
+- **THEN** `VALUE` gives 0.1, 0.123 and 1234.5
+
+#### Scenario: Misplaced commas
+
+- **WHEN** the text is `1,23` or `1234,567`
+- **THEN** `VALUE` gives an empty result
+
+### Requirement: ROUND reads a number as it is written
+
+`ROUND` SHALL round half away from zero on the shortest decimal text of its number, not on the binary value, and SHALL keep `NaN` and infinities as they are. A result of zero SHALL NOT be negative.
+
+#### Scenario: A number just below its written value in binary
+
+- **WHEN** an expression is `ROUND(1.005, 2)`
+- **THEN** the result is 1.01
+
+#### Scenario: Negative digits
+
+- **WHEN** an expression is `ROUND(1250, -2)`
+- **THEN** the result is 1300
+
+### Requirement: BOOL converts a value to a boolean
+
+`BOOL(x)` SHALL read `x` as a boolean, give an empty result for `nil` and for a value that cannot be read as one, and require one argument. `TOBOOL` SHALL NOT be a second working name in a release that has removed it, and SHALL point to `BOOL` where it remains.
+
+#### Scenario: Text that reads as a boolean
+
+- **WHEN** an expression is `BOOL('yes')`
+- **THEN** the result is true
+
+#### Scenario: Text that does not
+
+- **WHEN** an expression is `BOOL('maybe')`
+- **THEN** the result is empty
+
+### Requirement: CCL reports what kind of value a cell holds
+
+`ISBLANK` SHALL be true for `nil` and empty text and false for `NaN`. `ISNUM` SHALL be true for a value of a number type other than `NaN`, and false for text. `ISTEXT` and `ISBOOL` SHALL follow the value's type. `ISDATE` SHALL be true for a date and for text that reads as one. `ISERROR` SHALL be true when its argument cannot be computed on that row, and an undefined function or a missing column SHALL still be an error.
+
+#### Scenario: A blank and a NaN
+
+- **WHEN** a cell holds `NaN`
+- **THEN** `ISBLANK` is false and `ISNA` is true
+
+#### Scenario: A number written as text
+
+- **WHEN** a cell holds the text `12`
+- **THEN** `ISNUM` is false and `ISTEXT` is true
+
+#### Scenario: A failure on a row
+
+- **WHEN** column B holds 0
+- **THEN** `ISERROR(A / B)` is true
+
+### Requirement: Date part functions read a date on 0.3.x
+
+`DAY`, `HOUR`, `MINUTE` and `SECOND` SHALL give that part of a date or of text that reads as one. A duration, text that reads as a duration, and a number SHALL convert as before and SHALL warn once that the form goes away in 0.4. `DATEPART` and `DAYOFMONTH` SHALL warn once, naming what to use.
+
+#### Scenario: A date
+
+- **WHEN** an expression is `HOUR('2024-01-02T06:30:15Z')`
+- **THEN** the result is 6
+
+#### Scenario: A duration
+
+- **WHEN** an expression is `HOUR('36h')`
+- **THEN** the result is 36, and a warning names `DUR`
+
+### Requirement: CCL rounds in a chosen direction
+
+`ROUNDUP(x, n)` SHALL round away from zero and `ROUNDDOWN(x, n)` toward zero, each to `n` decimal places with `n` required and possibly negative, reading `x` as it is written. `INT(x)` SHALL round down to an integer, as `FLOOR` does.
+
+#### Scenario: Away from and toward zero
+
+- **WHEN** the number is -3.14159 and `n` is 1
+- **THEN** `ROUNDUP` gives -3.2 and `ROUNDDOWN` gives -3.1
+
+#### Scenario: Written value
+
+- **WHEN** an expression is `ROUNDUP(1.1, 1)`
+- **THEN** the result is 1.1
+
+#### Scenario: INT of a negative number
+
+- **WHEN** an expression is `INT(-8.9)`
+- **THEN** the result is -9
+
+### Requirement: A long Excel name says which name to write
+
+A function name from Excel that CCL has under another name SHALL stay an undefined function error, and the error SHALL name what to write.
+
+#### Scenario: AVERAGE
+
+- **WHEN** an expression is `AVERAGE(A)`
+- **THEN** it fails, and the error says to use `AVG`
+
+### Requirement: CEIL and FLOOR round to a multiple
+
+`CEIL(x, m)` SHALL give the smallest multiple of `m` at or above `x`, and `FLOOR(x, m)` the largest at or below, reading both numbers as written. A multiple that is not a positive number SHALL be an error.
+
+#### Scenario: A multiple
+
+- **WHEN** an expression is `CEIL(12, 5)` or `FLOOR(12, 5)`
+- **THEN** the result is 15 or 10
+
+#### Scenario: A decimal multiple
+
+- **WHEN** an expression is `CEIL(1.1, 0.1)`
+- **THEN** the result is 1.1
+

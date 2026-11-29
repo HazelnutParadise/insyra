@@ -23,6 +23,7 @@ The stats package provides comprehensive statistical analysis functions:
 - **Analysis of Variance**: One-way, Two-way, Repeated measures ANOVA
 - **Regression Analysis**: Linear, Weighted (WLS), Ridge, Lasso, Logistic, Poisson, generic GLM, Exponential, Logarithmic, Polynomial regression (confidence intervals on the unpenalized families)
 - **F-Tests**: Variance equality, Levene's test, Bartlett's test, regression F-test, nested models
+- **Reliability**: Cronbach's alpha with item-rest correlations and alpha if an item is deleted
 - **Dimensionality Reduction**: Principal Component Analysis (PCA)
 - **Instance-Based Prediction**: K-nearest neighbors (KNN) classification and regression
 - **Clustering Analysis**: K-means, hierarchical agglomerative clustering, DBSCAN, silhouette analysis
@@ -90,6 +91,7 @@ depends on the family, and each family states which:
 | Clustering, and the features KNN reads | refused |
 | PCA, and the targets `KNNRegress` reads | refused with an error: a blank or text cell, `NaN` and `±Inf` all stop the call |
 | Factor analysis | a `NaN` or `±Inf` removes the whole observation (listwise deletion); a blank or text cell is refused |
+| Cronbach's alpha | a `NaN` or `±Inf` removes the whole row (listwise deletion), counted in `RowsDropped`; a blank or text cell is refused, with an error naming its row and column from 0 |
 | Decision trees in [`insyra/ml`](/Docs/ml.md) | a direction is learned per node for missing *features*; a missing *target* is refused |
 
 The functions below word a refusal the same way. A blank or text cell gives
@@ -374,6 +376,50 @@ fmt.Printf("Bartlett's test: chi-square=%.4f, p=%.4f, df=%d\n", chiSquare, pValu
 ```
 
 ---
+
+## Reliability
+
+### Cronbach's Alpha
+
+```go
+func CronbachAlpha(dt insyra.IDataTable, items []any, opts ...CronbachAlphaOptions) (*CronbachAlphaResult, error)
+
+type CronbachAlphaOptions struct {
+    ReverseScored   []any   // items scored in the opposite direction, as column selectors of dt
+    ConfidenceLevel float64 // level of CI, in (0, 1); 0 means 0.95
+}
+```
+
+**Description:** The internal consistency of a scale, the usual first check of a Likert questionnaire before its items are summed or factor-analysed. Each column in `items` is an item and each row a respondent. `items` are [column selectors](/Docs/DataTable.md#column-selectors) of `dt`; `nil` or empty means every column.
+
+**Returns** a `*CronbachAlphaResult`:
+
+- `Alpha`: raw alpha, `k/(k-1) × (1 − Σ item variances / variance of the total)` (Cronbach, 1951), from the item covariances.
+- `CI` and `ConfidenceLevel`: Feldt's interval for `Alpha` (Feldt, Woodruff and Salih, 1987), `1 − (1 − Alpha) × F` quantiles with `N − 1` and `(N − 1)(k − 1)` degrees of freedom, as psych's `alpha.ci` computes it. It assumes normal theory; with few rows, read it as approximate.
+- `StandardizedAlpha`: `k r̄ / (1 + (k−1) r̄)`, `r̄` being `MeanInterItemCorrelation`; the alpha of the items each scaled to variance 1.
+- `GuttmanLambda6`: Guttman's lambda 6 from the correlation matrix, `1 − Σ(1 − smc) / ΣR`, each item's squared multiple correlation with the others standing for its reliable variance: psych's `G6(smc)`. Above alpha when the scale has more than one factor.
+- `NumItems`, `N` (rows used), `RowsDropped` (rows left out because an item was `NaN` or `±Inf`).
+- `Items`, one per item in the order given: `Name`, `Reversed`, `Mean` and `SD` (with n − 1), `ItemRestCorrelation` (the item against the sum of the other items, SPSS's Corrected Item-Total Correlation and psych's `r.drop`) and `AlphaIfDeleted` (raw alpha of the other items).
+
+**Notes:**
+
+- Missing values are removed listwise, as SPSS RELIABILITY does. A blank numeric cell of a CSV is read as `NaN`, so a skipped question leaves its row out. R's `psych::alpha` uses pairwise correlations by default, so on data with gaps it gives a different answer; on complete data the two agree, which the tests check against psych 2.6.5.
+- A reverse-scored item is negated before the statistics are computed. Alpha, the SDs and the item-rest correlations are what reversing it on its own scale gives; its `Mean` is the mean of its values in the table. Nothing is reversed automatically.
+- With two items, `AlphaIfDeleted` is `NaN`: the alpha of one item is not defined.
+- A negative alpha is returned as it is, usually the sign of an item scored in the other direction.
+- Errors: a nil table; fewer than two items; an item, or a reverse-scored item, given twice or naming no column; a reverse-scored item that is not among the items; an item with no variance over the rows used, which would leave the standardized alpha undefined; items whose total never varies, such as `x` and `6 − x` or ipsative items, which leave alpha undefined; values too large or too small for the statistics to be finite in `float64`; fewer than two rows used; a `ConfidenceLevel` outside (0, 1); more than one options value. A `nil` cell, or a string, even one holding a number, is refused like a text cell; the error quotes a string.
+
+**Example:**
+
+```go
+res, err := stats.CronbachAlpha(survey,
+    []any{insyra.Name("q1"), insyra.Name("q3"), insyra.Name("q4"), insyra.Name("q7")},
+    stats.CronbachAlphaOptions{ReverseScored: []any{insyra.Name("q4")}})
+if err != nil {
+    return err
+}
+res.Show()
+```
 
 ## T-Tests
 
@@ -1072,11 +1118,11 @@ adj, err := stats.AdjustPValues(insyra.NewDataList(0.01, 0.04, 0.03, 0.005), sta
 ### Variance Ratio
 
 ```go
-func VarianceRatio(returns insyra.IDataList, qs ...int) ([]VarianceRatioResult, error)
+func VarianceRatio(returns insyra.IDataList, qs ...int) (VarianceRatioResults, error)
 func ChowDenning(returns insyra.IDataList, robust bool, qs ...int) (*ChowDenningResult, error)
 ```
 
-**Description:** Tests whether returns follow a random walk by comparing the variance of `q`-period returns with `q` times the variance of one-period returns (Lo and MacKinlay 1988). A ratio above 1 means returns trend (positive autocorrelation), below 1 that they reverse. `returns` are single-period returns, ideally log returns so that `q`-period returns are their sums. The unbiased estimators and overlapping `q`-period sums are used, with `n` the number of returns.
+**Description:** Tests whether returns follow a random walk by comparing the variance of `q`-period returns with `q` times the variance of one-period returns (Lo and MacKinlay 1988). A ratio above 1 means returns trend (positive autocorrelation), below 1 that they reverse. `returns` are single-period returns, ideally log returns so that `q`-period returns are their sums. The unbiased estimators and overlapping `q`-period sums are used, with `n` the number of returns. The input can be any series of per-period changes, not only stock returns (an exchange-rate change, the daily difference of a temperature); for a price or level series, take log returns or first differences first, because the test needs changes that add up over `q` periods.
 
 **Parameters:**
 
@@ -1086,9 +1132,97 @@ func ChowDenning(returns insyra.IDataList, robust bool, qs ...int) (*ChowDenning
 
 **Returns:**
 
-- `[]VarianceRatioResult`, one per `q`: `Q`, `VR`, `ZHomoscedastic` and `PHomoscedastic` (valid for independent increments with a constant variance), `ZRobust` and `PRobust` (Lo and MacKinlay's `z*`, valid under heteroskedasticity). The p-values are two-tailed from the normal distribution, an asymptotic result that needs a long series.
+- `VarianceRatioResults`, a `[]VarianceRatioResult` with one entry per `q`: `Q`, `VR`, `ZHomoscedastic` and `PHomoscedastic` (valid for independent increments with a constant variance), `ZRobust` and `PRobust` (Lo and MacKinlay's `z*`, valid under heteroskedasticity). The p-values are two-tailed from the normal distribution, an asymptotic result that needs a long series.
 - `*ChowDenningResult` from `ChowDenning`: `MaxZ`, the largest absolute `z` over the periods, and `P`, its p-value with the Sidak correction `1 - (2Φ(max) - 1)^k`, so choosing the best `q` does not inflate the false-positive rate (Chow and Denning 1993).
 - `error`: no `q`, a `q` out of range, a nil list, a value that is not a finite number, or returns with no variance.
+
+`res.Show()` prints all the holding periods as one table, with numbers to 6 significant digits (the fields hold the full values); each entry also has its own `Show()`, and the result can be ranged over or passed wherever a `[]VarianceRatioResult` is expected.
+
+```go
+res, err := stats.VarianceRatio(returns, 2, 5, 10)
+res.Show()
+```
+
+### Wright Variance Ratio
+
+```go
+func WrightVarianceRatio(returns insyra.IDataList, qs []int, opts ...WrightVarianceRatioOptions) (WrightVarianceRatioResults, error)
+```
+
+**Description:** Asks the question of `VarianceRatio`, whether returns follow a random walk, with Wright's (2000) rank and sign variance ratios. `R1` uses the ranks of the returns, `R2` their normal scores and `S1` only whether each return rose or fell, so outliers and heavy tails do not distort them, and their p-values hold for any sample size, up to simulation error, instead of relying on a large sample. A positive statistic means returns trend, a negative one that they reverse. The statistics match R's `vrtest::Wright`.
+
+`R1` and `R2` assume the returns are independent and identically distributed under the null. `S1` assumes only that each return is unpredictable with median 0; it counts a return of exactly 0 as a fall, as Wright does. Zeros then make the signs lean negative, which pushes `S1` up and makes it reject a true random walk too often (a thinly traded stock whose price often stays put can look like it trends), so `Zeros` reports how many there were, and with many of them read `R1` and `R2` instead. Tied returns get average ranks. The p-values come from simulating the null: each replication shuffles the observed rank scores (for `R1` and `R2`) and draws random signs (for `S1`).
+
+**Parameters:**
+
+- `returns`: Single-period returns, as for `VarianceRatio`.
+- `qs`: One or more holding periods, each from 2 to `n - 1`.
+- `opts`: Optional `WrightVarianceRatioOptions`: `Replications`, the number of simulated draws (default 10,000, the library's choice, which resolves p-values to about 0.0001), and `Seed`, which always applies: the zero value is seed 0, so the same input always gives the same p-values.
+
+**Returns:**
+
+- `WrightVarianceRatioResults`, one entry per `q`: `Q`, the statistics `R1`, `R2` and `S1`, their equal-tailed two-sided p-values `PR1`, `PR2` and `PS1` (twice the smaller tail share `(1 + b) / (B + 1)` of the `B` simulated draws, capped at 1, so never 0), and `Zeros`.
+- `error`: no `q`, a `q` out of range, a negative `Replications`, more than one options value, a nil list, a value that is not a finite number, or returns that are all equal.
+
+```go
+res, err := stats.WrightVarianceRatio(returns, []int{2, 5, 10})
+res.Show() // "Wright variance ratio", then a row per q: Q, R1, R2, S1, PR1, PR2, PS1, Zeros
+res, err = stats.WrightVarianceRatio(returns, []int{2, 5, 10},
+    stats.WrightVarianceRatioOptions{Replications: 20000, Seed: 7})
+```
+
+### Autocorrelation
+
+```go
+func Autocorrelation(series insyra.IDataList, maxLag int) (AutocorrelationResults, error)
+```
+
+**Description:** Asks whether a value is related to the one before it, or two, or `k` before it. For daily stock returns, a positive lag-1 value means a rise tends to follow a rise. `Rho` is the sample autocorrelation as R's `acf` computes it. `T` and `P` test each lag against white noise (independent values with a constant variance). Volatility that comes in clusters makes that test reject too often, so `TRobust` and `PRobust` use Lo and MacKinlay's (1988) heteroskedasticity-robust variance, the same one `VarianceRatio` uses. The p-values are asymptotic and need a long series. The series can be any numbers in time order, not only returns.
+
+`T` asks about one lag at a time. To ask whether any of the first `m` lags is nonzero, read the entry for lag `m`: `Q` is the Ljung-Box (1978) statistic `n(n+2) * sum of Rho_j^2/(n-j)` over lags 1 to `m`, the value R's `Box.test(x, lag = m, type = "Ljung-Box")` and statsmodels' `acorr_ljungbox` give, with its chi-squared p-value `PQ` on `m` degrees of freedom. `QRobust` is the sum of `TRobust^2` over the same lags, the robust Box-Pierce statistic of Lobato, Nankervis and Savin (2001) in the form Escanciano and Lobato (2009) write it, with its chi-squared p-value `PQRobust`. It weights every lag equally, as Box-Pierce does, so it is not Ljung-Box with a robust variance; under clustered volatility read `QRobust`, otherwise `Q`. Both p-values hold for a series observed as it is. For the residuals of a fitted model, such as an ARMA, the degrees of freedom should be reduced by the number of fitted parameters, which these p-values do not do.
+
+**Parameters:**
+
+- `series`: The values in time order, at least two, not all equal.
+- `maxLag`: The largest lag, from 1 to `n - 1`.
+
+**Returns:**
+
+- `AutocorrelationResults`, a `[]AutocorrelationResult` with one entry per lag: `Lag`, `Rho`, `T` (`sqrt(n) * Rho`) and `P`, `TRobust` and `PRobust`, and over lags 1 to `Lag` the Ljung-Box `Q` and `PQ` and the robust `QRobust` and `PQRobust`.
+- `error`: a nil or empty list, a value that is not a finite number, a constant series, or a `maxLag` out of range.
+
+```go
+res, err := stats.Autocorrelation(returns, 10)
+res.Show() // one row per lag
+for _, a := range res {
+    fmt.Println(a.Lag, a.Rho, a.PRobust)
+}
+fmt.Println(res[9].Q, res[9].PQ, res[9].PQRobust) // any of the first 10 lags nonzero?
+```
+
+### Runs Test
+
+```go
+func RunsTest(series insyra.IDataList, opts ...RunsTestOptions) (*RunsTestResult, error)
+```
+
+**Description:** Tests whether the order of up and down moves is random (Wald and Wolfowitz 1940). Each value is marked above or below a threshold, and a run is an unbroken stretch of one mark, so `++--+-` has four runs. Too few runs means the series keeps going the same way, too many means it keeps reversing. Values equal to the threshold are dropped before the runs are counted. The p-value comes from the standard normal distribution and needs a long series.
+
+**Parameters:**
+
+- `series`: The values in time order, with at least one above and one below the threshold.
+- `opts`: Optional `RunsTestOptions`: `Threshold` (default 0, the sign of a return; use the mean or median for other series) and `Correction` (a continuity correction of 0.5, off by default).
+
+**Returns:**
+
+- `*RunsTestResult`: `Runs`, `Above`, `Below`, `Dropped` (values equal to the threshold), `Expected` and `Variance` of the number of runs under a random order, `Z` and `PValue`.
+- `error`: a nil or empty list, a value that is not a finite number, a non-finite `Threshold`, more than one options value, or no value on one side of the threshold.
+
+```go
+res, err := stats.RunsTest(returns)
+fmt.Println(res.Runs, res.Expected, res.Z, res.PValue)
+res, err = stats.RunsTest(returns, stats.RunsTestOptions{Threshold: 0.0005})
+```
 
 ### Kaplan-Meier
 
@@ -1100,8 +1234,37 @@ func KaplanMeier(durations, observed insyra.IDataList) (*KaplanMeierResult, erro
 
 **Returns:**
 
-- `*KaplanMeierResult`: one entry per distinct event time in `Times`, `AtRisk`, `Events`, `Censored`, `Survival` and `StdErr` (Greenwood's standard error of the survival probability, `NaN` where every subject at risk had the event), plus `Median` (the first time the curve is at or below 0.5, the midpoint of the stretch when it is exactly 0.5, `NaN` if it never gets there), `N` and `Total`. The values match R's `survival::survfit`.
+- `*KaplanMeierResult`: one entry per distinct event time in `Times`, `AtRisk`, `Events`, `Censored`, `Survival` and `StdErr` (Greenwood's standard error of the survival probability, `NaN` where every subject at risk had the event), plus `Median` (the first time the curve is at or below 0.5, the midpoint of the stretch when it is exactly 0.5 and an event ends it (as R prints it; a stretch that runs out at a censored time stays at the last event, where R's `quantile()` would use the last observation), `NaN` if it never gets there), `N` and `Total`. The values match R's `survival::survfit`.
 - `error`: a nil or empty list, lists of different lengths, a negative or non-finite duration, or an `observed` that is not a bool or 0/1.
+
+### Discrete-Time Hazard
+
+```go
+func DiscreteTimeHazard(durations, observed insyra.IDataList, opts ...DiscreteTimeHazardOptions) (*DiscreteTimeHazardResult, error)
+func PersonPeriod(durations, observed insyra.IDataList, covariates ...insyra.IDataList) (*insyra.DataTable, error)
+```
+
+**Description:** Asks whether a spell is more or less likely to end the longer it has lasted, and what else changes that chance: is a bull market that has run 30 days more likely to end tomorrow than one that has run 5? It models the hazard, the chance a spell ends in period `t` given that it lasted to `t`, with Allison's person-period method: each spell of `d` periods becomes `d` rows, and a binomial GLM is fitted to them (`PersonPeriod` returns that table). Spells still going when observation stopped are used as they are, which is the exact likelihood. The data have the shape `KaplanMeier` takes, except that durations are whole numbers of periods, at least 1. A spell that was already running when the data begins must be left out.
+
+**Parameters:**
+
+- `durations`: How many periods each spell lasted, whole numbers from 1.
+- `observed`: `true` (or 1) when the spell ended, `false` (or 0) when it was still going.
+- `opts`: Optional `DiscreteTimeHazardOptions`: `Covariates` (one value per spell, constant over its life, named by their list names or `X1`, `X2`, ...), `Link` (`stats.Logit`, the default, or `stats.Cloglog`), `Baseline` (`HazardBaselineLog`, the default, uses `log t`, whose coefficient does not depend on the unit of the period; `HazardBaselineLinear` uses `t`; `HazardBaselineDummies` gives every period its own level, period 1 being the reference) and `ConfidenceLevel` (default 0.95).
+
+**Returns:**
+
+- `*DiscreteTimeHazardResult`: `Duration`, the term in the period (`LogPeriod` or `Period`; `nil` for dummies), whose positive coefficient means a spell is more likely to end the longer it lasts; `Terms`, every term in order (`Intercept`, the baseline terms, the covariates) with `Coefficient`, `StdErr`, `ZValue`, `PValue` and `CI`, also found by name with `Term(name)`; `Link`, `Baseline`, `N` (spells), `Events` (spells that ended) and `GLM`, the whole fit, whose rows are person-periods. With `Cloglog` the `LogPeriod` coefficient is close to the shape of a Weibull minus 1. As in R, a covariate that separates the spells that ended from the rest gives a huge coefficient and standard error rather than an error. `Show()` prints the terms as a table. The fits equal R's `glm(Event ~ log(Period) + x, family = binomial(link))` on the same person-period table.
+- `error`: a duration that is not a whole number of at least 1, all spells censored, every spell lasting one period, a person-period table of more than 50 million cells, a link other than Logit or Cloglog, a covariate with the wrong number of values or a name another term uses, more than one options value, or, for `HazardBaselineDummies`, a period in which no spell or every spell at risk ended (the error names the periods).
+
+```go
+swings, _ := ta.ZigZag(close, 0.10)
+regimes, _ := ta.Regimes(swings)
+d, ended, _ := ta.RegimeDurations(regimes, ta.RegimeBull, close, nil)
+res, err := stats.DiscreteTimeHazard(d, ended)
+res.Show()
+res.Duration.Coefficient // > 0: a bull market is more likely to end the longer it has run
+```
 
 ---
 
@@ -2277,12 +2440,12 @@ fmt.Printf("IRR for x = %.4f\n", fit.IncidenceRateRatios[1])
 func GLM(opts GLMOptions, dlY insyra.IDataList, dlXs ...insyra.IDataList) (*GLMResult, error)
 ```
 
-**Description:** Fits a generalized linear model for supported family/link pairs. If `Link` is empty, the canonical link is used. Current supported pairs are `Binomial` + `Logit`, `Poisson` + `Log`, and `Gaussian` + `Identity`.
+**Description:** Fits a generalized linear model for supported family/link pairs. If `Link` is empty, the canonical link is used. Current supported pairs are `Binomial` + `Logit`, `Binomial` + `Cloglog`, `Poisson` + `Log`, and `Gaussian` + `Identity`. `Cloglog` is R's `binomial("cloglog")`, `log(-log(1 - p))`.
 
 ```go
 type GLMOptions struct {
     Family          stats.GLMFamily // Binomial, Poisson, Gaussian
-    Link            stats.GLMLink   // Logit, Log, Identity
+    Link            stats.GLMLink   // Logit, Cloglog, Log, Identity
     ConfidenceLevel float64
     MaxIter         int
     Tolerance       float64

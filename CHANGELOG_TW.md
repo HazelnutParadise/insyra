@@ -8,6 +8,147 @@ English: [CHANGELOG.md](CHANGELOG.md)
 
 ## Unreleased
 
+## v0.3.6
+
+### Core
+
+- CCL 讀取超出表格列數的列現在會報錯：`@.5000` 或在最後一列用 `@.(# + 1)`，以前會讀到全是 nil 的一列並悄悄給出錯的答案，現在和 `A.5000` 一樣失敗。靠這個 nil 列運作的腳本（例如把 `@.(# + 1)` 當作「下一列」，最後一列為空）會在那一列失敗。
+- **行為改變**：讀取 CSV 時，若 `Encoding` 是 insyra 無法解碼的名稱（`ReadCSV`、`ReadCSV_FileWithOptions`、`StreamCSV`，以及 `csvxl.CsvToExcel`、`AppendCsvToExcel`），現在會回傳列出支援名稱的錯誤。以前會把位元組原樣交回，所以像 "big6" 這種打錯的名稱會把 Big5 檔案讀成亂碼而且沒有錯誤。Windows 的 `cp950`、`cp936` 現在視為 Big5 與 GBK。
+- `engine/ring`：`PopFront`、`PopBack` 現在會把被移除的格子設回零值，所以放指標、字串或 slice 的 Ring 不會再讓已移除元素指向的資料無法回收；`Clear` 改成清空既有的底層陣列，不再配置新的（推 64 個再 `Clear`：修改前 188 ns、配置一次 512 位元組，修改後 138 ns、不配置；64 次推入與取出因為清格子多花約 7%）。先進先出與後進先出的順序、容量與零值 Ring 的行為不變（[#588](https://github.com/HazelnutParadise/insyra/issues/588)）。
+- `DataList` 與 `DataTable` 新增 `String()`，內容就是 `Show` 印的畫面，但不帶顏色、固定 80 字寬，所以 `fmt.Println(dt)`、`%v`、`%s` 會直接印出表格或清單，不再是一串內部欄位。格子裡裝的若是另一張表或清單，`Show` 與 `String` 都改顯示成 `<DataTable>` 或 `<DataList>`，表格裝著自己時也不會無窮遞迴。
+- CCL 的 `DAY`、`HOUR`、`MINUTE`、`SECOND` 改成跟 0.4 一樣讀日期：`HOUR('2024-01-02T06:30:15Z')` 是 6（以前是 6.504…），`DAY('2024-01-02')` 是 2（以前是 0），`time.Time` 也不再報錯。時間長度、時間長度字串和數字照舊換算，會警告一次並指向 `DUR`。`DATEPART` 和 `DAYOFMONTH` 標為棄用，各警告一次，0.4 移除，請改用這幾個函式。
+- CCL 新增 `DUR(x, unit)`，把時間長度換算成天、時、分或秒：`DUR('36h', 'day')` 是 `1.5`，`DUR(A - B, 'hour')` 跟 `DATEDIFF(A, B, 'hour')` 一樣。除了 Go 的單位，也認得 `d` 和 `w`；空值維持空值；數字和看不懂的文字會回傳錯誤並指出是哪個值。
+- CCL 的 `DAY`、`HOUR`、`MINUTE`、`SECOND` 在程式裡第一次執行時會記一則警告：它們在這裡是換算時間長度，從 0.4 開始會改成讀日期的部分，所以 `DAY(x)` 的答案會變。現在的結果不變。請把換算時間長度的公式改成 `DUR(x, 'day')`，兩邊答案都一樣。
+- CCL 的 `TONUM`、`TOSTR`、`SUBSTR` 標為棄用，將在 0.4 移除：請改用功能相同的 `VALUE`、`TEXT`、`MID`。它們在程式裡第一次執行時會各記一則警告。
+- CCL 的 `MOD` 和 `%` 第一次遇到 0.4 會改變答案的數字時會記一則警告：從 0.4 開始，餘數改成跟著第二個數的正負號，跟 Excel 一樣，所以 `MOD(-7, 3)` 會從 `-1` 變成 `2`。現在的結果不變，只有正數的公式也不會警告。
+- CCL 的 `WEEKDAY`、`TRIM`、`COUNT` 在 0.4 會改成跟 Excel 一樣，現在遇到答案會變的情況時會警告一次：`WEEKDAY` 會改成週日 1～週六 7；`TRIM` 會把文字中間連續的空白縮成一個；`COUNT` 只數數字和日期。現在的結果不變。CCL 新增 `COUNTA`，在兩條版本線上都數所有非 `nil` 的值，要數儲存格請用它。
+- CCL 的 `TEXT` 和 `FORMAT_DATE` 同時認 Go 和 Excel 兩種格式寫法：`TEXT(x, '0.00')` 和 `TEXT(x, '%.2f')` 都得到 `1.50`，`FORMAT_DATE(d, 'yyyy-mm-dd')` 和 `FORMAT_DATE(d, '2006-01-02')` 都得到 `2024-03-09`。`TEXT` 也能處理日期。Excel 的數字格式跟 Excel 一樣四捨五入，所以 `TEXT(2.5, '0')` 是 `3`，`TEXT(2.5, '%.0f')` 是 `2`。日期格式裡有不是代碼的字母時，現在會回傳錯誤；以前 `FORMAT_DATE(d, 'yyyy-qq')` 會把格式字串原樣傳回。代碼清單在 `Docs/CCL.md`。
+- CCL：新增 `COUNTIF(條件)`、`SUMIF(條件, 值)`、`AVGIF(條件, 值)`，計算條件成立的列數、總和與平均。條件是不加引號的運算式，例如 `COUNTIF(A > 0)`，所以裡面可以用 `&&`、`||` 和 `REGEX_MATCH` 這類函式。
+- CCL：新增 `DATE(年, 月, 日)`、`TODAY()`、`NOW()`。`TODAY` 和 `NOW` 每次呼叫只讀一次本機時鐘，所以每一列拿到同一個時間；它們不帶時區，所以 `DATEDIFF(TODAY(), '2024-01-02', 'day')` 會是整數。
+- CCL：`VALUE` 看得懂百分比和千分位逗號：`VALUE('10%')` 是 0.1，`VALUE('1,234.5')` 是 1234.5，以前這兩個都是空值。
+- CCL：新增 `IFERROR(值, 出錯時的值)`，`值` 算不出來的列會改用 `出錯時的值`，所以 `IFERROR(A / B, 0)` 在 B 是 0 時不會讓整欄失敗。函式打錯或欄位不存在還是會報錯。
+- CCL：`ROUND` 改成看數字寫出來的樣子來四捨五入，所以 `ROUND(1.005, 2)` 是 1.01，以前是 1，現在跟 Excel 和 `TEXT` 一致。只有剛好在這種邊界上的數字結果會變，`ROUND(-0.4)` 也不再是負零。
+- CCL：新增 `BOOL`，把值轉成布林值。`TOBOOL` 棄用，會警告一次，0.4 移除，請改用 `BOOL`。
+- CCL：新增 `ISBLANK`、`ISNUM`、`ISTEXT`、`ISBOOL`、`ISDATE`、`ISERROR`，判斷格子裡是什麼。`ISBLANK` 算 `nil` 和空字串，`NaN` 還是用 `ISNA` 判斷。
+- `ReadExcelSheet` 和 `ReadExcel` 新增選填的 `rawStrings`：`true` 每格都留文字，`false` 像讀 CSV 一樣判斷欄位型別。沒傳的話還是留文字，並警告一次，因為 0.4 起預設會判斷型別。`isr.Excel_inOpts.RawStrings` 和 CLI `load` 的 `infer` 也能選。
+- CCL：新增 `INT(x)`、`ROUNDUP(x, n)`、`ROUNDDOWN(x, n)`，行為跟 Excel 一樣。`ROUNDUP` 往離 0 遠的方向，`ROUNDDOWN` 往靠近 0 的方向，`INT` 跟 `FLOOR` 結果相同。
+- CCL：新增 Excel 365 的名字 `REGEXTEST`。`REGEX_MATCH` 棄用，會警告一次，0.4 移除，請改用 `REGEXTEST`。
+- CCL：`CEIL`、`FLOOR` 可以指定正數倍數：`CEIL(12, 5)` 是 15，`FLOOR(12, 5)` 是 10。`AVERAGE`、`POWER`、`CEILING`、`REPT` 等 CCL 用其他名字的 Excel 函式，錯誤訊息會指出該寫哪個名字。
+- `insyra.Name("price")` 把欄位選擇器標成欄名而不是 Excel 式欄位索引，與 0.4 的規則相同。`arrowipc.ReadOptions.Columns` 使用它；這條線上其他的選擇器不變。`isr.Name` 現在回傳同一個型別（`isr.NameSelector` 是 `insyra.NameSelector` 的別名），與 0.4 相同，兩者在 `isr` 和 `arrowipc` 都能用。
+- `ReadExcelSheet`、`ReadExcel`、`DataTable.ToExcel`、`DataTable.WriteExcel`、`ExcelWriteOptions`、`SheetExistsPolicy`、`SheetExistsFail`、`SheetExistsReplace` 與 `ErrSheetExists` 標為棄用，請改用新的 [`excel`](Docs/excel.md) 套件，0.4 會移除。0.4 把 Excel 移出核心，不用 Excel 的程式不會再把 Excel 函式庫編進去。這些名稱目前照常可用（[#453](https://github.com/HazelnutParadise/insyra/issues/453)）。
+- `DataTable.StandardScale`、`MinMaxScale`、`RobustScale`、`MaxAbsScale`、`OneHotEncode`、`LabelEncode`、`OrdinalEncode`，各縮放器、編碼器與補值器型別及其建構函式與選項，以及 `NaNPolicy`、`UnknownPolicy`、`LabelSort`、`ImputationStrategy` 與其常數 標為棄用，改用新的 [`preprocess`](Docs/preprocess.md) 套件，0.4 移除。它們照常運作，CLI 的 `scale`、`encode` 指令仍使用它們（[#453](https://github.com/HazelnutParadise/insyra/issues/453)）。
+- 新增 `DataTable.ColRange(from, to)`，取出從 `from` 到 `to` 的欄，**頭尾都包含**，和 Excel 的 `B:D`、pandas 的 `df.loc[:, "open":"volume"]` 以及 CCL 的 `A:C` 一致。每個邊界可以是欄位字母或整數位置，所以 `ColRange("B", "D")` 與 `ColRange(1, 3)` 是同一個呼叫，`nil` 表示從第一欄開始或到最後一欄為止。每個邊界都必須是表中真正存在的欄，所以和 `SliceCols` 不同，整數等於 `NumCols()` 會是錯誤。遇到無法使用的邊界時，和 `SliceCols` 一樣記錄錯誤並回傳空表。`SliceCols` 仍然不包含 `to`。([#408](https://github.com/HazelnutParadise/insyra/issues/408))
+
+### CLI
+
+- 修正 Windows 上另一個指令正好在存同一個環境時，這個指令會遺失變數的問題。新的 `state.json` 正在換上去的那一刻，Windows 不讓別人開啟它，指令就會停下來並顯示「程序無法存取檔案，因為檔案正由另一個程序使用」；現在讀取會重試最多兩秒，跟存檔時重試改名一樣。
+- 兩個 session 同時開啟一個新環境時，第二個不會再報 `state.json` 讀不了的錯。以前 `Create` 建立資料夾後才寫入這個檔案，另一個 session 可能讀到寫到一半的檔案；現在檔案出現時就是完整的。
+
+### `ml` 與 `nn`
+
+- `nn.NewTape` 呼叫時不再立刻為 `math/rand` 建立種子來源，改在第一次有東西從 tape 抽亂數時才建立（`Dropout`、層的隨機初始化）。從不抽亂數的 tape 在 M3 上量測從 13–34 µs、5.7 KB 降到約 0.15–0.65 µs、304 B。每個種子（包括預設種子與零值 `Tape{}`）產生的遮罩與初始權重都和以前相同。（[#536](https://github.com/HazelnutParadise/insyra/issues/536)）
+- `nn.Tape.SoftmaxCrossEntropy` 在標籤的 logit 遠大於其他類別時，不再丟掉標籤那一項的梯度：反向以前用 p - 1，margin 超過約 16.6 後在 float32 裡剛好等於 0，其他類別的梯度卻還不是 0，整列梯度就不再加總為 0；現在改用其他類別機率總和的負值。損失也不會在 margin 超過約 36 後被捨入成 0。只有預設精度改變，`PrecisionFloat32Rounded` 不變。（Barron，[arXiv 2610.31642](https://arxiv.org/abs/2610.31642)）
+- `nn.Tape.SoftTargetCrossEntropy(logits, targets)` 是對每個樣本一列機率的平均交叉熵（標籤平滑、mixup），`nn.Tape.DistillationLoss(student, teacher)` 是學生 logits 對 `softmax(teacher)` 的交叉熵，老師視為常數。某個 logit 領先超過約 16.6 時梯度仍然準確，學生等於老師時梯度剛好是 0，這是 Barron 描述的兩個數值錯誤（[arXiv 2610.31642](https://arxiv.org/abs/2610.31642)）。只支援主機張量，裝置上的張量會被拒絕。
+- `PrecisionFloat32Rounded` 的交叉熵（主機與裝置都是）在標籤領先超過約 16.6 時，不再丟掉標籤的梯度：改為 `upstream/rows` 乘以 `-(o/s)`，`o` 是其他類別指數的精確總和，不再用 `p - 1`。**破壞性變更**：標籤的梯度對每個輸入的位元都不同，這個模式下先前記錄的執行無法重現。此模式的損失不變，在 margin 超過約 16.6 後仍會被捨入成 0。`nn.Tape.Softmax` 的反向也不再以同樣方式丟掉最大機率那一項的梯度。（Barron，[arXiv 2610.31642](https://arxiv.org/abs/2610.31642)）
+- `PrecisionFloat32Rounded`：`SoftTargetCrossEntropy` 與 `DistillationLoss` 現在可在裝置與主機上以固定的正確捨入運算序列執行，位元一致，蒸餾採用 Barron 論文的梯度（[arXiv 2610.31642](https://arxiv.org/abs/2610.31642)）。此模式的交叉熵損失改用其他類別指數總和的 `log1p`，不再用總和的 `log`，所以標籤領先超過約 16.6 時損失不再顯示 0。**破壞性變更**：此模式下 `SoftmaxCrossEntropy` 的損失在兩種算法不同之處位元不同，先前在這個模式下記錄的執行無法重現。
+- `Tape.EdgeSum` 可以在 GPU 上跑：用新的 `EdgeTopology.To` 把邊結構搬上去（用完以 `Release` 釋放），輸出和兩個梯度都留在 GPU 上，位元跟 CPU 相同。
+- 新增 `nn.SaveEdgeTopology` 與 `nn.LoadEdgeTopology`，把 `EdgeTopology` 存成有版本的 SafeTensors 檔再讀回來；`EdgeTopology.Equal` 比較兩個邊結構的邊和順序是否完全相同。這樣權重、狀態和 Adam 動量都在 GPU 上的稀疏遞迴網路，可以在新程式裡接著跑，結果逐位元一致。讀檔時先檢查版本、各欄位形狀和每個索引，全部正確才建立物件；GPU 上的邊結構存檔時不需要從 GPU 讀回資料。
+- `Tape.Tanh` 可以在 GPU 上跑：在 `PrecisionFloat32Rounded` 的 tape 上，輸入在 GPU 時輸出和梯度都留在 GPU，位元跟 CPU 相同，所以遞迴的一步 `tanh(W·state + input)` 不必再離開 GPU。**破壞性變更**（只在 `PrecisionFloat32Rounded`）：tanh 梯度剛好等於零時現在是 `+0`，和這個模式其他剛好為零的結果一樣，原本是 `-0` 的梯度（`tanh` 捨入成 `±1` 且上游梯度為負）會變號；小到捨入成零的梯度保留原本的正負號。預設的 tape 不變。
+- `Tape.Custom` 現在接受裝置上的張量，所以你自己的 kernel 可以夾在 Insyra 的常駐運算之間並參與反向傳播，資料全程不離開裝置。tape 必須使用新的 `accel.PrecisionFloat32` 模式，`SetPrecision` 現在接受它：所有內建運算的計算方式與 `PrecisionFloat32Rounded` 相同，但因為你的 kernel 結果取決於裝置，tape 不再保證換一個裝置仍得到相同的位元。常駐的輸出與反向規則回傳的梯度由 tape 擁有，並在 `Clear` 時釋放。`Tensor.DeviceBuffer()` 把常駐張量的緩衝區借給 kernel，`nn.NewDeviceTensor(shape, buffer)` 則把 kernel 寫好的緩衝區包成擁有它的張量（[#546](https://github.com/HazelnutParadise/insyra/issues/546)）。
+- `nn` 的矩陣乘法、卷積與 edge sum 現在依 `runtime.GOMAXPROCS(0)` 決定執行緒數，不再用 `runtime.NumCPU()`，所以調低 `GOMAXPROCS` 或同時跑多個乘法的程式不會再超額使用 CPU；結果不變（[#537](https://github.com/HazelnutParadise/insyra/issues/537)）。
+- `Tape.SaveOptimizerState` 與 `LoadOptimizerState` 以有版本的二進位 SafeTensors 檔保存具名參數的 Adam／AdamW 動量、步數與 momentum 速度，也支援裝置上的 Adam 狀態；匯入依已註冊參數限制讀取量，先驗證全部狀態，再一次替換。`LoadSafeTensors` 也修正了零維度的元素數計算，讓 scalar 的形狀描述與空張量能正確讀回。`Clear(ClearOptions{KeepGradients: true})` 讓那一次清除保留參數梯度（不帶參數的 `Clear()` 仍會清掉），`Parameter.SetFrozen(true)` 則跳過內建最佳化器的更新與權重衰減，並保留之後解凍要用的狀態，`ClipGradNorm` 也不把凍結參數算進範數或縮放。`Float32` 與 `Float32Rounded` 的 tape 跑的是同一套 Adam，可以互相讀取對方存的最佳化器狀態（[#376](https://github.com/HazelnutParadise/insyra/issues/376)）。
+- `nn.MatMul` 與 `Gemm` 在空輸入推算出的輸出尺寸無法配置時回傳錯誤，不再 panic；預設、rounded 與批次 MatMul 也不再走訪巨大的空維度或配置批次位移陣列。合法空張量與既有數值結果不變，包含 Gemm 的 alpha 與 bias 行為。
+- 管線、`ColumnTransformer` 與 ONNX 匯出除了已棄用的核心型別，也接受新 `preprocess` 套件的縮放器、編碼器與補值器，兩者匯出的圖完全相同。
+
+### `stats`
+
+- 新增 `CronbachAlpha(dt, items, opts...)`，計算量表的內部一致性：原始與標準化 alpha、平均題間相關，以及每一題的平均數、標準差、題目與其他題總分的相關（SPSS 的 Corrected Item-Total Correlation、psych 的 `r.drop`）和刪題後 alpha。有缺值的列會整列排除，反向題用 `CronbachAlphaOptions.ReverseScored` 指定，在完整資料上結果與 R 的 `psych::alpha` 一致（[#734](https://github.com/HazelnutParadise/insyra/issues/734)）。
+- `CronbachAlphaResult` 另外提供 alpha 的 Feldt 信賴區間（`CI`，水準由 `CronbachAlphaOptions.ConfidenceLevel` 決定，預設 0.95）與 Guttman lambda 6（`GuttmanLambda6`），兩者都與 R 的 psych（`alpha.ci`、`G6(smc)`）一致（[#734](https://github.com/HazelnutParadise/insyra/issues/734)）。
+- `stats.Autocorrelation(series, maxLag)` 估計第 1 到 `maxLag` 階的自相關，結果與 R 的 `acf` 一致，並提供白噪音檢定與對異質變異穩健的檢定（Lo 與 MacKinlay 1988），適合波動會變動的序列，例如日報酬。每一階還附上第 1 階到該階的 Ljung-Box 統計量 `Q`，與 R 的 `Box.test` 一致，以及穩健版本 `QRobust`，也就是各階穩健統計量的平方和（Lobato、Nankervis 與 Savin 2001），並有卡方 p 值 `PQ` 與 `PQRobust`（[#499](https://github.com/HazelnutParadise/insyra/issues/499)）。
+- `stats.RunsTest(series, opts...)` 檢定漲跌順序是否隨機（Wald-Wolfowitz）：計算高於與低於切點（預設 0）的連數，回傳期望連數、`Z` 與 p 值（[#499](https://github.com/HazelnutParadise/insyra/issues/499)）。
+- `stats.Autocorrelation` 與 `stats.VarianceRatio` 現在會拒絕由小數（例如 0.1）組成的常數序列：100 個 0.1 的平均值不是剛好 0.1，以前會對沒有變異的序列回報 `Rho` 0.99 和極小的 p 值。
+- `stats.WrightVarianceRatio(returns, qs, opts...)` 用 Wright（2000）的名次與正負號變異數比 `R1`、`R2`、`S1` 檢定隨機漫步；p 值由模擬虛無分配算出，任何樣本數都準確；統計量與 R 的 `vrtest::Wright` 一致（[#499](https://github.com/HazelnutParadise/insyra/issues/499)）。
+- `VarianceRatio` 與 `Autocorrelation` 改回傳 `VarianceRatioResults`、`AutocorrelationResults`，也就是原本的結果切片多了 `Show()`，能把所有持有期或落後期印成一張表。原本用迴圈走訪或當切片傳遞的程式碼不受影響；只有把函式本身存進舊函式型別變數（例如 `var f func(insyra.IDataList, ...int) ([]stats.VarianceRatioResult, error) = stats.VarianceRatio`）的寫法要改用新的結果型別。
+- `stats.DiscreteTimeHazard(durations, observed, opts...)` 以 Allison 的人期（person-period）方法估計離散時間風險模型：一段狀態持續越久是否越容易結束、還有哪些因素會改變這個機率；`stats.PersonPeriod` 回傳它所用的人期表。`GLM` 的二項分布支援 `Cloglog` 連結函數。結果與 R 的 `glm` 一致（[#443](https://github.com/HazelnutParadise/insyra/issues/443)）。
+
+### `quant`
+
+- **行為改變**：`quant.BacktestSignal` 現在接受從 -1（完全放空）到 1 的部位；訊號或 `InitialPosition` 小於 0 以前會報錯。放空的報酬是 `-資產報酬 + 2 * 現金報酬`（本金與賣空所得都賺現金利率），新的 `BacktestOptions.BorrowFee` 對放空部位每列收一筆借券費。以前成功的呼叫結果不變（[#499](https://github.com/HazelnutParadise/insyra/issues/499)）。
+- `quant.MomentumPortfolios(table, dateCol, stockCol, returnCol, formation, groups, opts...)` 建立 Jegadeesh 與 Titman 的動能組合：每月依過去 `formation` 個月的報酬把股票排名分組，持有 `Hold` 個月並平均重疊的組合，回傳各組報酬與贏家減輸家的價差，以及各組與價差每月的週轉率（權重先隨報酬漂移再比較，DeMiguel、Garlappi 與 Uppal 2009），可用來扣交易成本（[#499](https://github.com/HazelnutParadise/insyra/issues/499)）。
+- `quant.OptimizePortfolio`、`OptimizePortfolioMoments` 與 `EfficientFrontier` 可以規劃調倉。新目標 `MaximumUtility` 最大化 `μ'w − RiskAversion·w'Σw`，再扣掉從 `CurrentWeights` 換倉的成本（每交易一單位權重花 `TransactionCostRate`）；`MaxTurnover` 限制 `Σ|w − w0|`；`NetExposure` 設定 `Σw`（多空中性的投組設 0）；`MaxGrossExposure`、`MaxLongExposure` 與 `MaxShortExposure` 分別限制總曝險、多頭與空頭曝險；`Equalities` 接受 `LinearConstraint`，用來做產業中性或因子中性。`PortfolioResult` 新增 `Turnover`、`TransactionCost`、`GrossExposure`、`LongExposure` 與 `ShortExposure`，`SharpeRatio` 改為扣掉 `NetExposure · RiskFreeRate`。這類問題用內點法求解，結果和 cvxpy 相差約 1e-11；新欄位都不設的話，權重和以前一樣。`TargetReturn` 或 `RiskFreeRate` 是 `NaN` 或無限大時，現在會回錯，不再回傳 `NaN` 權重（[#708](https://github.com/HazelnutParadise/insyra/issues/708)）。
+
+### `quant/ta`
+
+- `ta.FilterRule(prices, threshold, opts...)` 是 Alexander 的濾嘴法則（Fama 與 Blume 1966）：從最近低點漲了 `threshold` 就買進，從最近高點跌了 `threshold` 就賣出或放空，回傳每列 1／0／-1 的部位，可直接交給 `quant.BacktestSignal`（[#499](https://github.com/HazelnutParadise/insyra/issues/499)）。
+- `ta.RegimeDurations(regimes, kind, prices, segmentStarts)` 把 `Regimes` 切出的行情整理成 `stats.KaplanMeier` 與 `stats.DiscreteTimeHazard` 要的持續期間與是否結束；每個分段最後一個轉折點之後尚未結束的那段，會以「尚未結束」補上，長度算到那段之後的最高或最低價（[#443](https://github.com/HazelnutParadise/insyra/issues/443)）。
+
+### `accel`
+
+- 在 Vulkan 上，`DeviceBuffer.Write`、`WriteBits`、`Zero` 以及建立 `DeviceBuffer` 時的上傳，讀回來可能還是舊內容，因為佇列寫入沒有排在隨後的 kernel 或複製之前；在 GT 1030 上，`Zero` 之後讀取，20 次裡有 3 次拿到舊的字。現在除了自己會排序的 Metal 以外，這些呼叫都會等寫入完成，所以每次呼叫都會等佇列清空。
+- 在 Vulkan 上，正確捨入的除法、平方根、exp 與 log（`PrecisionFloat32Rounded` 與常駐的優化器步驟）遇到次正規輸入會回傳錯誤的值，例如 `1e-45 / 3e-45` 得到 1.5。WGSL 編譯器升級到 gogpu/naga v0.20.4，`countLeadingZeros` 和 `countTrailingZeros(0)` 在 Vulkan、DirectX 12 與 OpenGL 上都編對了，你自己的 kernel 可以直接用。
+- 當 NVIDIA 顯卡同時被 NVML（CUDA）與 WebGPU 找到時，Insyra 現在保留 WebGPU 那一筆，因為 CUDA 沒有執行器。以前探索階段保留 CUDA 那一筆，所有加速運算都以 `no-backend-executor` 退回 CPU，Windows 上有 NVIDIA 顯卡的主機就是這種情況；現在加速運算會在該顯卡上執行。沒有執行器的後端不再優先於有執行器的後端。
+- GPU 裝置遺失現在會明確回報。在 Windows 上，單次 dispatch 跑到約兩秒以上會被系統中止並造成裝置遺失；以前之後每次呼叫都只回一段 `vkQueueSubmit failed: -4` 文字。現在遇到遺失的那次呼叫會回傳 `accel.ErrDeviceLost`（用 `errors.Is` 判斷，fallback 理由是新的 `device-lost`），遺失之前建立的 `DeviceBuffer` 或 binding 會持續回傳它。下一次需要裝置的呼叫會嘗試開新裝置，成功的話重新建立緩衝區與 binding 就能繼續。在 NVIDIA GT 1030 上，驅動不肯在同一個程序裡給新裝置（不管重試多久 `vkCreateDevice` 都失敗），所以常駐運算會回報 `no-accelerator`，直到程式重啟。Insyra 自己的運算（最近列搜尋、裝置 `MatMul`）兩種情況都會回傳 CPU 算出的結果。
+- 在 Vulkan 與 DirectX 12 上，裝置端 `MatMul`（`nn` 的大型矩陣乘法）與最近鄰候選清單會先等輸入資料上傳完成，kernel 才讀取。gogpu 對儲存緩衝區的佇列寫入不保證排在後續指令之前，kernel 可能讀到舊資料；Metal 不受影響（[#572](https://github.com/HazelnutParadise/insyra/issues/572)）。
+- 在 Vulkan 上，使用者自訂的 kernel 會加上越界檢查後再編譯：讀超過緩衝區尾端回傳 0、寫超過尾端不做事，跟 Metal 一樣，不會再蓋到權重、優化器狀態等其他常駐緩衝區（[#555](https://github.com/HazelnutParadise/insyra/issues/555)）。
+- 在裝置上建立第一個常駐緩衝區時，就會在背景先編譯 Insyra 的 GPU kernel，第一次在裝置上跑 `nn` 不用再一個個等 kernel 編譯（冷快取時每個 40 毫秒到 1.8 秒）（[#584](https://github.com/HazelnutParadise/insyra/issues/584)）。
+- 新增 `accel.NewDeviceEdgeTopology`、`RoundedEdgeSum`、`RoundedEdgeSumGradValues`、`RoundedEdgeSumGradWeights`，在常駐 GPU 的資料上沿著邊加總，每個結果都是精確總和捨入一次。
+- 新增 `accel.RoundedTanh`，在常駐 GPU 的陣列上計算 `tanh`，每個 float32 輸入的結果都和主機上 `nn.Tanh` 逐位元相同。
+- GPU 上的 `tanh`（`accel.RoundedTanh`，以及常駐張量上的 `Tape.Tanh`）快了大約 90 倍：在 Apple M3 上，1677 萬個值從 2.85 秒變成 31 毫秒。現在幾乎所有輸入都用 64 位元整數運算算完，只有幾百個太靠近捨入邊界的輸入改走原本的 128 位元算法，所以每個結果仍然和主機上 `nn.Tanh` 逐位元相同。
+- 新增 `accel.RoundedTanhGrad`，在常駐 GPU 的資料上由 `tanh` 的輸出與上游梯度算出梯度，位元和 `nn` 在 `PrecisionFloat32Rounded` 下於 CPU 算的相同。
+- 在 Windows 上，對常駐 GPU 的大陣列做逐元素運算不會再讓裝置遺失：`tanh`、`exp`、`log`、`expm1`、`log1p`、加法、除法、平方根，以及 `SGD`、`Adam` 的更新，現在分成多次送出，定點數函式每次最多 262,144 個元素，其他最多 2,097,152 個，每次都是獨立的提交。在 Apple M3 上，1677 萬個元素的 `tanh` 一次要 2.85 秒，超過 Windows 約 2 秒就重置 GPU 的上限；在 GT 1030 上，這種大小的張量做一步訓練會回傳 `ErrDeviceLost`。結果不變。
+- `accel.NewKernel`、`Kernel.Bind` 與 `accel.Submit` 可以在 Insyra 張量所在的常駐 `DeviceBuffer` 上執行你自己的 WGSL compute shader，綁定配置與 Insyra 內建 kernel 相同：先是唯讀緩衝區，再來是可讀寫緩衝區，最後是 64 位元組的 uniform。`Bind` 只建一次 bind group，`Submit` 重複使用，每個 dispatch 的參數透過 dynamic offset 從共用的環形緩衝區讀取，所以每次啟動都不需要配置新物件。`Submit` 把所有 dispatch 依序放進同一次提交，並和 Insyra 的常駐運算共用一條佇列，因此兩者之間不需要同步；在 Apple M3 上，168 個 dispatch 一次 `Submit` 花 3.7 毫秒，分成 168 次呼叫則花 23.8 毫秒。`accel.ResidentLimits()` 回報裝置的緩衝區、workgroup 與大小上限，`accel.NewBitsBuffer` 與 `DeviceBuffer.BitsToHost` 能原封不動地搬移索引等 32 位元樣式，`DeviceBuffer.Write`、`WriteBits` 與 `Zero` 會先等前面的 kernel 做完，再就地覆寫緩衝區。Insyra 無法檢查你自己的 kernel，而且 Vulkan 後端不會夾住超出緩衝區尾端的寫入，請自行檢查索引（[#546](https://github.com/HazelnutParadise/insyra/issues/546)）。
+- `accel.RoundedLog1p` 與 `accel.RoundedExpm1` 在常駐陣列上計算 `log(1+x)` 與 `e^x - 1`，結果正確捨入，並且在全部 2^32 個 float32 輸入上與主機逐位元一致，和 `RoundedExp`、`RoundedLog` 一樣。
+
+### `datafetch`
+
+- `datafetch.Fugle(cfg)` 讀取富果行情 API 的台股資料：`Stock.HistoricalCandles`（歷史 K 線，超過一年的區間自動切段）、`Stock.IntradayCandles`、`Stock.IntradayQuote`、`Stock.IntradayTrades`、`Stock.IntradayVolumes`、`Stock.IntradayTickers`，各有 `Context` 版本，以及 `ErrFugleAuth`、`ErrFuglePlan`、`ErrFugleThrottled` 三種錯誤。設定是最後一個可省略的 `...Options` 參數（`HistoricalCandles("2330")` 用預設值），股票清單、成交明細、分價量的表格固定保留文件列的欄位，API 沒給的欄位是空值（[#440](https://github.com/HazelnutParadise/insyra/issues/440)）。
+- `datafetch.Fugle` 的 `client.FutOpt` 讀取富果的盤中期貨選擇權資料：`IntradayProducts`、`IntradayTickers`、`IntradayTicker`、`IntradayQuote`、`IntradayCandles`、`IntradayTrades`、`IntradayVolumes`，各有 `Context` 版本（[#440](https://github.com/HazelnutParadise/insyra/issues/440)）。
+- `client.FutOpt.HistoricalCandles` 與 `client.FutOpt.HistoricalDaily` 讀取富果的歷史期貨選擇權資料：單一合約或連續合約的 K 線（超過一年的區間自動切段），以及某商品單一交易日、每個合約一列的日行情（[#440](https://github.com/HazelnutParadise/insyra/issues/440)）。
+- `client.Stock.HistoricalStats` 回傳個股的價格統計（52 週高低、當日漲跌與成交量），`SnapshotQuotes`、`SnapshotMovers`、`SnapshotActives` 回傳整個市場此刻的報價、漲跌幅排行與成交活躍排行（需要開發者或進階方案）。市場現在是有型別的 `FugleMarket`，`FugleIntradayTickersOptions.Market` 也是（[#440](https://github.com/HazelnutParadise/insyra/issues/440)）。
+- `datafetch.Fugle` 的 `client.Stock.TechnicalSMA`、`TechnicalRSI`、`TechnicalKDJ`、`TechnicalMACD`、`TechnicalBB` 回傳富果替個股算好的技術指標（均線、RSI、KD、MACD、布林通道），各有 `Context` 版本；K 線週期與指標週期必填，`FugleTechnicalOptions{From, To}` 可指定日期範圍（[#440](https://github.com/HazelnutParadise/insyra/issues/440)）。
+- `datafetch.Fugle` 的 `client.Stock.IntradayTicker` 回傳個股當日基本資料（一列）：名稱、產業別、證券別、參考價、漲跌停價、現沖與平盤下融券借券資格、注意股與處置股標記、證券狀態與交易單位（[#440](https://github.com/HazelnutParadise/insyra/issues/440)）。
+- `datafetch.Fugle` 的 `client.Stock.CorporateActionsDividends`、`CorporateActionsCapitalChanges`、`CorporateActionsListingApplicants` 回傳某日起的除權息、資本變動（面額變更、減資、ETF 分割）與申請上市櫃資料，各有 `Context` 版本（需要開發者或進階方案）（[#440](https://github.com/HazelnutParadise/insyra/issues/440)）。
+- `datafetch.Fugle` 的 `client.Stock.OwnershipETFHoldings`、`OwnershipInstitutionalTrades`、`OwnershipDirectorHoldings`、`OwnershipTDCCDistribution` 以長表格回傳 ETF 每日持股、三大法人每日買賣超、董監經理人每月持股與集保股權分散表，各有 `Context` 版本；一年以上的區間會自動切段再接起來（需要開發者或進階方案）（[#440](https://github.com/HazelnutParadise/insyra/issues/440)）。
+- `datafetch.Fugle` 的 `client.Stock.Stream()` 與 `client.FutOpt.Stream()` 連上富果的 WebSocket 即時串流（成交、K 線、五檔、綜合報價、指數）：用 `Subscribe`、`Unsubscribe` 依頻道與代號訂閱，從 `Messages()` 收資料，`Collect` 可直接收成表格。斷線會自動重連並重新訂閱；讀得太慢時丟掉最舊的訊息（`Dropped()` 計數），不卡住連線（[#440](https://github.com/HazelnutParadise/insyra/issues/440)）。
+- `datafetch.NYT(NYTConfig{APIKey: key})` 透過 `Archive` 與 `ArchiveContext` 讀取紐約時報每月文章的 id、標題、摘要、首段、版別、部門、文章類型、字數與發布時間，並提供保守的請求間隔、每分鐘限制的重試、取消功能；每日額度用完時回傳 `NYTQuotaError`，其中的 `RetryAt` 是可以再試的時間，Context 的期限夠長時會自動等到那時（[#460](https://github.com/HazelnutParadise/insyra/issues/460)）。
+- `TWStock` 的 `DailyPrices` 與 `DailyPricesAdjusted` 遇到證交所拒絕查詢的日期時會明說：區間早於 2010 年 1 月（證交所日價從 2010-01-04 起）或晚於當月時，回傳的錯誤可用 `errors.Is(err, datafetch.ErrTWStockRefused)` 比對，訊息寫出股票代號與被拒絕的月份，也不再重試；其他 `TWStock` 方法收到同樣的回應時也會符合 `ErrTWStockRefused`，同樣不再重試。`TWMarketAuto` 遇到這種月份會改查櫃買中心；櫃買中心約 2025 年以前的月份成交量欄名是「成交仟股」，現在也讀得到，不再因 `required header "成交張數" is missing` 失敗（[#688](https://github.com/HazelnutParadise/insyra/issues/688)）。
+- `FinMindClient.InstitutionalFutures(contract, from, to)` 與 `InstitutionalOptions` 從 FinMind 讀單一契約的三大法人資料，最早到 2018 年，欄位、名稱與列順序都和 `TAIFEXClient.InstitutionalFutures`、`InstitutionalOptions` 相同，可以直接接上期交所網站只給近三年的 `InstitutionalFuturesHistory`。口數和期交所一致，淨額金額可能差 1 千元，因為 FinMind 只給捨入後的多空兩邊。期交所歷史方法的說明也從「2024 年起」改成滾動的近三年（[#687](https://github.com/HazelnutParadise/insyra/issues/687)）。
+- `TWStock` 新增 `Listings(market)`，回傳證交所與櫃買中心公布的所有掛牌紀錄，包含現在掛牌與已終止的：每家公司在每個市場一列，現行公司有上市（櫃）日，已終止的有終止日、櫃買中心的終止原因，上櫃轉上市的公司 `MovedTo` 為 "TWSE"。要查某一天哪些股票在哪個市場，文件現在指向 `DailyQuotesOn(date, market)`，它讀的是當天整個市場的資料（[#689](https://github.com/HazelnutParadise/insyra/issues/689)）。
+- `datafetch.TWCentralBank(cfg)` 從央行開放資料讀兩種台灣無風險利率：`OvernightRate` 是金融業隔夜拆款利率，日資料，從 1991 年起；`DepositRate` 是五大銀行一年期定存固定利率牌告的平均，月資料，從 2001 年起，兩者都有 `Context` 版本。利率照央行公布的年利率百分比，央行檔案缺任何一家銀行的月份利率為 nil（[#690](https://github.com/HazelnutParadise/insyra/issues/690)）。
+
+### `py`
+
+- **BREAKING（行為）**：回傳的 polars DataFrame 裡的缺值，以及 pandas 的 `pd.NA`，現在會變成 `nil`。過去 polars 和 pandas 會先把整個 DataFrame 轉成 NumPy，而 NumPy 沒有可以缺值的整數，所以 polars 任何欄位的 null 都回成 `NaN`，和單獨回傳同一個 polars Series 時不一樣。polars 的 list、struct 欄位，以及含 `pd.NA` 的 pandas `boolean`、`string` 欄位、`Int64` Series，或旁邊還有其他欄位的 `Int64` 欄位，過去會讓 `insyra.Return` 出錯，struct 欄位則會變成一串浮點數，現在分別回成 slice、map 和 `nil`。polars 本身存的 NaN 值，以及 NumPy 型別 pandas 欄位裡的 NaN，仍然回成 NaN。原本用 `ClearNaNs` 清掉這些值的地方，改用 `ClearNils`。
+
+### `csvxl`
+
+- `SheetNames` 標為棄用，請改用 `excel.SheetNames`（同一個函式），0.4 會移除。
+
+### `excel`
+
+- 新增 `excel` 套件，可把活頁簿的工作表讀成 `DataTable`，也可把 `DataTable` 寫成工作表，API 與 0.4 相同。`excel.Read(path, opts...)` 與 `excel.ReadFrom(r, opts...)` 接受一個選用的 `ReadOptions`（`Sheet`，留空代表第一個工作表、`NoHeaderRow`、`HasRowNames`、`RawStrings`），沒設 `RawStrings` 時會像讀 CSV 一樣判斷欄位型別；`excel.Write(dt, path, opts...)` 與 `excel.WriteTo(dt, w, opts...)` 接受一個選用的 `WriteOptions`（`Sheet`、`NoHeaderRow`、`HasRowNames`、`IfSheetExists`），預設會寫出欄名列；`excel.SheetNames(path)` 列出活頁簿的工作表。給超過一個選項值或傳入 nil 表格都會回傳錯誤（[#453](https://github.com/HazelnutParadise/insyra/issues/453)）。
+
+### `preprocess`
+
+- 新增 `preprocess` 套件，收納可擬合的前處理步驟，API 與 0.4 相同：`StandardScale(dt, cols...)`、`MinMaxScale(dt, min, max, cols...)`、`RobustScale`、`MaxAbsScale` 與各自的 `New…Scaler` 建構函式，`OneHotEncode(dt, opts)`、`LabelEncode(dt, opts)`、`OrdinalEncode(dt, opts)`（`LabelEncodeOptions`、`OrdinalEncodeOptions` 在這裡叫 `LabelOptions`、`OrdinalOptions`），以及 `SimpleImputer`。選欄位用 0.4 的規則：單純字串是 Excel 式欄位索引，欄名寫成 `insyra.Name("price")`；核心方法則會先把單純字串當欄名找。很大的浮點數類別在 one-hot 欄名裡保留完整位數（`price_1500000`，核心方法寫成 `price_1.5e+06`）。核心型別存成 JSON 的縮放器可以載入 `preprocess` 型別，轉換結果相同。詳見 [Docs/preprocess.md](Docs/preprocess.md)（[#453](https://github.com/HazelnutParadise/insyra/issues/453)）。
+
+### `parquet`
+
+- 新增 `ExplainFilterWithCCL` 與 `ExplainApplyCCL`：只看檔案的中繼資料和式子，就能知道 `FilterWithCCL` 和 `ApplyCCL` 的每一句會怎麼跑，包括是一批批處理還是要把整欄載進記憶體、原因是什麼、會讀哪些欄、留哪些欄、要讀幾遍檔案，以及留在記憶體的欄大約多大。`CCLPlan` 有 `String()` 與 `Show()`（[#415](https://github.com/HazelnutParadise/insyra/issues/415)）。
+- `FilterWithCCL` 可以多傳一個 `FilterWithCCLOptions`。`MaxRows` 會在第一個超出上限的列停止讀取，回傳 `nil` 和符合 `ErrCCLRowLimit` 的錯誤；`RefuseWholeColumns` 會讓需要載入整欄的式子回傳符合 `ErrCCLWholeColumnsRefused` 的錯誤，計畫已經看得出來時，連一筆資料都不會讀。傳入 nil context 時，`FilterWithCCL` 與 `ApplyCCL` 改為回傳錯誤，不再 panic（[#415](https://github.com/HazelnutParadise/insyra/issues/415)）。
+- `Read` 讀取有欄位但沒有列的檔案時，會回傳同樣欄位、沒有列的表格。過去 `Read` 會多出一列 `nil`，因為空欄位被當成只含一個 `nil` 的清單（[#415](https://github.com/HazelnutParadise/insyra/issues/415)）。
+- 新增 `StreamFilterWithCCL`：以 `iter.Seq2` 一批一批交出 `FilterWithCCL` 篩選出的列，不會整包留在記憶體，篩選結果很大的檔案也能邊讀邊寫到其他地方；`FilterWithCCL` 就是同一個篩選收集成一張表。`FilterWithCCLOptions.Columns` 可依欄名選擇輸出欄位（[#415](https://github.com/HazelnutParadise/insyra/issues/415)）。
+
+### 容器映像
+
+- 每次發版都會發佈容器映像 `ghcr.io/hazelnutparadise/insyra:<版號>`，支援 `linux/amd64` 與 `linux/arm64`：以 Go 官方映像為底，預裝該版本的 `insyra` CLI，並附 Vulkan loader 與驅動，讓 `accel` 能用宿主機的 GPU（Linux 上 NVIDIA 用 `--gpus all`，AMD、Intel 用 `--device /dev/dri`）。`0.3` 與 `latest` 依版號指向最高的正式版。詳見 [Docs/container.md](Docs/container.md)。
+
+### `arrowipc`
+
+- 新增唯讀 `arrowipc` 套件，不讀取資料即可檢查 Arrow IPC file／Feather V2 結構，並以 range-over-func 序列分批讀出 DataTable（`for table, err := range arrowipc.Stream(...)`），原生緩衝區與展開後輸出各有位元組上限。`ReadOptions.Columns` 使用 0.4 的欄位選擇規則：`"B"` 是第二欄，`insyra.Name("B")` 是名為 B 的欄，`int` 是位置。整數識別碼與空值保留精確內容，字典讀成對應值，時間長度讀成 `time.Duration`，同名欄位比照 `AppendCols` 改名，不支援的選取型別會明確回傳錯誤（[#377](https://github.com/HazelnutParadise/insyra/issues/377)）。
+- 中繼資料會在配置前限制共用文字、解碼後的結構項目與 view 緩衝區數量，並拒絕重疊區塊及不支援的十進位數 precision／scale。寬表格建立時會逐欄檢查取消狀態，選欄使用名稱索引，建立表格也不會反覆掃描先前欄名。
+- 字典 delta 訊息會在取得其內容前明確回傳不支援的錯誤，即使沒有選取該欄也一樣；仍可檢查結構，一般字典照常支援。
+
 ## v0.3.5
 
 ### Core

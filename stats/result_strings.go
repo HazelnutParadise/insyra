@@ -1,6 +1,9 @@
 package stats
 
-import "fmt"
+import (
+	"fmt"
+	"strings"
+)
 
 // This file gives every result type its text form. Each String is
 // formatResult with the type's title, so every result prints by the rules
@@ -26,17 +29,83 @@ func (r *NeweyWestResult) String() string { return formatResult("Newey-West mean
 // Show prints String to standard output.
 func (r *NeweyWestResult) Show() { fmt.Println(r.String()) }
 
+// String returns the result as text: "Autocorrelation", then one line per field.
+func (r *AutocorrelationResult) String() string { return formatResult("Autocorrelation", r) }
+
+// Show prints String to standard output.
+func (r *AutocorrelationResult) Show() { fmt.Println(r.String()) }
+
+// String returns the results as a table: "Autocorrelation", then one row per
+// lag.
+func (r AutocorrelationResults) String() string {
+	return formatRows("Autocorrelation", []AutocorrelationResult(r))
+}
+
+// Show prints String to standard output.
+func (r AutocorrelationResults) Show() { fmt.Println(r.String()) }
+
 // String returns the result as text: "Variance ratio", then one line per field.
 func (r *VarianceRatioResult) String() string { return formatResult("Variance ratio", r) }
 
 // Show prints String to standard output.
 func (r *VarianceRatioResult) Show() { fmt.Println(r.String()) }
 
+// String returns the results as a table: "Variance ratio", then one row per
+// holding period.
+func (r VarianceRatioResults) String() string {
+	return formatRows("Variance ratio", []VarianceRatioResult(r))
+}
+
+// Show prints String to standard output.
+func (r VarianceRatioResults) Show() { fmt.Println(r.String()) }
+
+// String returns the result as text: "Wright variance ratio", then one line per field.
+func (r *WrightVarianceRatioResult) String() string {
+	return formatResult("Wright variance ratio", r)
+}
+
+// Show prints String to standard output.
+func (r *WrightVarianceRatioResult) Show() { fmt.Println(r.String()) }
+
+// String returns the results as a table: "Wright variance ratio", then one
+// row per holding period.
+func (r WrightVarianceRatioResults) String() string {
+	return formatRows("Wright variance ratio", []WrightVarianceRatioResult(r))
+}
+
+// Show prints String to standard output.
+func (r WrightVarianceRatioResults) Show() { fmt.Println(r.String()) }
+
 // String returns the result as text: "Chow-Denning test", then one line per field.
 func (r *ChowDenningResult) String() string { return formatResult("Chow-Denning test", r) }
 
 // Show prints String to standard output.
 func (r *ChowDenningResult) Show() { fmt.Println(r.String()) }
+
+// String returns the result as text: "Runs test", then one line per field.
+func (r *RunsTestResult) String() string { return formatResult("Runs test", r) }
+
+// Show prints String to standard output.
+func (r *RunsTestResult) Show() { fmt.Println(r.String()) }
+
+// String returns the result as text: "Discrete-time hazard", the link,
+// baseline, spells and events, then the terms as a table. The person-period
+// GLM is left out; read the GLM field for it.
+func (r *DiscreteTimeHazardResult) String() string {
+	if r == nil {
+		return "<nil>"
+	}
+	head := formatResult("Discrete-time hazard", &struct {
+		Link     GLMLink
+		Baseline HazardBaseline
+		N        int
+		Events   int
+	}{r.Link, r.Baseline, r.N, r.Events})
+	return head + "\n" + strings.ReplaceAll(formatRows("  Terms:", r.Terms), "\n", "\n  ")
+}
+
+// Show prints String to standard output.
+func (r *DiscreteTimeHazardResult) Show() { fmt.Println(r.String()) }
 
 // String returns the result as text: "Kaplan-Meier", then one line per field.
 func (r *KaplanMeierResult) String() string { return formatResult("Kaplan-Meier", r) }

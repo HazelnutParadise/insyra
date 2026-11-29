@@ -2,9 +2,7 @@
 
 ## Purpose
 `datafetch` 對證交所（TWSE）與櫃買中心（TPEx）免登入端點的客戶端：逐月分頁的個股日線、當日三大法人買賣超、融資融券餘額、全市場日行情，輸出型別化的 `DataTable`（民國日期轉 `time.Time`、佔位符轉 nil）；含節流、重試、`Auto` 市場 fallback，測試以錄製的 fixture 回放、live 存取需 opt-in。
-
 ## Requirements
-
 ### Requirement: TWStock client configuration and transport
 
 `datafetch` SHALL 提供 `TWStockConfig{Timeout, Interval, UserAgent string, Retries int, RetryBackoff time.Duration, Concurrency int}` 與 `TWStock(cfg TWStockConfig) (*twStock, error)`，零值欄位 SHALL 套用與 `YFinanceConfig.normalize` 相同型態的預設。每次請求 SHALL 遵守 `Interval` 節流：相鄰兩個請求排定的開始時間至少相隔 `Interval`，且每個請求都不會早於排定的時間開始。客戶端在排定之後、送出之前的處理時間不在這個保證之內。
@@ -106,3 +104,60 @@ The system SHALL return an error that matches `ErrTWStockThrottled` and tells th
 #### Scenario: Other failures are not called throttling
 - **WHEN** a request is answered with HTTP 500
 - **THEN** the returned error does not match `ErrTWStockThrottled`
+
+### Requirement: A date the source refuses is reported as a refusal
+The system SHALL return an error matching `ErrTWStockRefused`, without retrying it, when a TWSE or TPEx payload status says the queried date is outside what the site serves (查詢日期小於… or 查詢日期大於…). From `DailyPrices` and `DailyPricesAdjusted` the error SHALL name the stock and the refused month, and SHALL never be replaced by a shortened table.
+
+#### Scenario: A month before 2010 on TWSE
+- **WHEN** `DailyPrices("2330", 2009-12-01, 2009-12-31, TWMarketTWSE)` gets 「查詢日期小於99年1月4日，請重新查詢!」 with `Retries` 3
+- **THEN** the error matches `ErrTWStockRefused`, names 2330, 2009-12-01 to 2009-12-31 and the 2010-01-04 start
+- **AND** only one request was sent
+
+#### Scenario: The first served month is unchanged
+- **WHEN** `DailyPrices("2330", 2010-01-04, 2010-01-31, TWMarketTWSE)` is called
+- **THEN** it returns the rows from 2010-01-04 with a nil error
+
+#### Scenario: Another payload status is not a refusal
+- **WHEN** the payload status is any other text that is not no data
+- **THEN** the error does not match `ErrTWStockRefused`
+
+### Requirement: Auto falls through to TPEx on a refused month
+The system SHALL, under `TWMarketAuto`, ask TPEx for a month TWSE refuses, return TPEx's rows when it has them, and return TWSE's refusal when TPEx has no data for the month.
+
+#### Scenario: A TPEx stock before 2010
+- **WHEN** `DailyPrices("8069", 2009-12-01, 2009-12-02, TWMarketAuto)` is refused by TWSE and TPEx answers with rows headed 成交仟股
+- **THEN** the rows are returned with `Market` TPEx and `Volume` in shares
+
+#### Scenario: A TWSE stock before 2010
+- **WHEN** TWSE refuses the month and TPEx has no data for it
+- **THEN** the error matches `ErrTWStockRefused`
+
+### Requirement: Listings returns each company's stints on each exchange
+`TWStockClient.Listings` SHALL return one row per company per exchange stint with Code, Name, Market, Listed, Delisted, Reason and MovedTo: a company still listed with its listing date and a nil Delisted, and an ended listing with a nil Listed and its end date.
+
+#### Scenario: A company that moved to the TWSE
+- **WHEN** the TPEx lists 6214 among the listings it ended on 2010-12-30 because the company moved to the TWSE, and the TWSE lists 6214 as listed on 2010-12-30
+- **THEN** the table has a TPEx row for 6214 with Delisted 2010-12-30 and MovedTo "TWSE", and a TWSE row with Listed 2010-12-30
+
+#### Scenario: A listing the TWSE ended
+- **WHEN** the TWSE's list of ended listings has 2867 ending on 2026-09-01
+- **THEN** its row has Market "TWSE", Listed nil, Delisted 2026-09-01 and Reason nil
+
+### Requirement: Listings asks only the exchanges named
+`TWStockClient.Listings` SHALL read only the TWSE for TWMarketTWSE, only the TPEx for TWMarketTPEx and both for TWMarketAuto, the TWSE's rows first, then by code.
+
+#### Scenario: The TWSE alone
+- **WHEN** Listings is called with TWMarketTWSE
+- **THEN** no request goes to the TPEx
+
+### Requirement: Listings fails rather than returning part of an exchange
+`TWStockClient.Listings` SHALL ask the TPEx for every row of a year at once and SHALL return an error, not a partial table, when a list cannot be read, its headers are not the expected ones, it has fewer rows than its totalCount, or the list of listed companies is empty.
+
+#### Scenario: A year whose headers changed
+- **WHEN** the TPEx answers one year with headers that lack 終止上櫃日期
+- **THEN** the call returns an error naming that year
+
+#### Scenario: A year with more rows than one page
+- **WHEN** the TPEx answers a year with fewer rows than its totalCount
+- **THEN** the call returns an error giving both numbers
+

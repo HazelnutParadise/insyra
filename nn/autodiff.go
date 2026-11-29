@@ -16,7 +16,15 @@ type Tape struct {
 	params []*Parameter
 	marked map[*Tensor]*Parameter
 	grads  map[*Tensor]*Tensor
-	rng    *rand.Rand
+	// rng is created from seed on the first draw, so a tape that never
+	// draws does not pay for seeding a source.
+	rng     *rand.Rand
+	seed    int64
+	seedSet bool
+	// err is set when Clear was given more than one ClearOptions. Clear has
+	// no error result, so Param and Backward, which every training step
+	// calls, report it.
+	err error
 
 	precision  accel.Precision
 	closed     bool
@@ -37,6 +45,7 @@ type Parameter struct {
 	adamM    []float32
 	adamV    []float32
 	adamStep uint64
+	frozen   bool
 
 	// adamMDev and adamVDev hold the Adam moments of a parameter on a device.
 	adamMDev, adamVDev *accel.DeviceBuffer
@@ -106,20 +115,38 @@ type tapeOp struct {
 // NewTape creates an empty reverse-mode tape. Dropout uses the tape-owned RNG;
 // a seed makes masks reproducible, and the default seed is deterministic.
 func NewTape(seed ...int64) *Tape {
-	const defaultSeed = int64(1)
-	rngSeed := defaultSeed
+	rngSeed := defaultTapeSeed
 	if len(seed) > 0 {
 		rngSeed = seed[0]
 	}
 	return &Tape{
-		marked: make(map[*Tensor]*Parameter),
-		grads:  make(map[*Tensor]*Tensor),
-		rng:    rand.New(rand.NewSource(rngSeed)),
+		marked:  make(map[*Tensor]*Parameter),
+		grads:   make(map[*Tensor]*Tensor),
+		seed:    rngSeed,
+		seedSet: true,
 	}
+}
+
+// defaultTapeSeed seeds a tape built without one, including a zero Tape.
+const defaultTapeSeed = int64(1)
+
+// random returns the tape's generator, seeding it on the first call.
+func (t *Tape) random() *rand.Rand {
+	if t.rng == nil {
+		seed := defaultTapeSeed
+		if t.seedSet {
+			seed = t.seed
+		}
+		t.rng = rand.New(rand.NewSource(seed))
+	}
+	return t.rng
 }
 
 // Param marks a float32 tensor for gradient retrieval and SGD updates.
 func (t *Tape) Param(value *Tensor) (*Parameter, error) {
+	if t.err != nil {
+		return nil, t.err
+	}
 	if err := t.checkOpen(); err != nil {
 		return nil, err
 	}
@@ -247,11 +274,22 @@ func (t *Tape) Sigmoid(input *Tensor) (*Tensor, error) {
 
 // Tanh runs the existing Tanh kernel and records its VJP.
 func (t *Tape) Tanh(input *Tensor) (*Tensor, error) {
+	resident, err := t.residency("tanh", input)
+	if err != nil {
+		return nil, err
+	}
+	if resident {
+		return t.tanhResident(input)
+	}
 	output, err := Tanh(input)
 	if err != nil {
 		return nil, err
 	}
+	rounded := t.rounded()
 	t.record("Tanh", []*Tensor{input}, output, func(upstream *Tensor) ([]*Tensor, error) {
+		if rounded {
+			return []*Tensor{tanhVJPRounded(output, upstream)}, nil
+		}
 		return []*Tensor{tanhVJP(output, upstream)}, nil
 	})
 	return output, nil
@@ -641,6 +679,18 @@ func (t *Tape) BCEWithLogitsLoss(logits, targets *Tensor) (*Tensor, error) {
 // or the input of one: the reverse pass visits operations in reverse order, so
 // a reader recorded earlier would be visited after this operation and its
 // gradient would never reach this operation's inputs.
+//
+// The tensors may live on the host or all on one device. On a device the
+// forward result is typically written by a kernel of the caller's own
+// (accel.Submit), which the tape cannot check, so the tape must be in
+// accel.PrecisionFloat32 (SetPrecision), and the step's results depend on the
+// device. The tape then owns a resident output, as it owns the output of every
+// resident operation, and releases it at Clear: give Custom a tensor made for
+// this step, never a parameter or an input of the step. The gradients vjp
+// returns must be new resident tensors the tape may release at Clear, as
+// float32 tensors shaped like their inputs. A kernel must not write into a
+// tensor the tape also uses elsewhere, such as a parameter: the tape cannot
+// see the change and its gradients would silently be wrong.
 func (t *Tape) Custom(name string, inputs []*Tensor, output *Tensor, vjp func(upstream *Tensor) ([]*Tensor, error)) error {
 	if name == "" {
 		return fmt.Errorf("tape custom operation needs a name")
@@ -648,16 +698,28 @@ func (t *Tape) Custom(name string, inputs []*Tensor, output *Tensor, vjp func(up
 	if vjp == nil {
 		return fmt.Errorf("tape custom %s: vjp is nil", name)
 	}
-	if err := requireFloat32(output, "tape custom "+name+" output"); err != nil {
+	if err := requireFloat32Any(output, "tape custom "+name+" output"); err != nil {
 		return err
 	}
+	operands := []*Tensor{output}
 	for index, input := range inputs {
-		if err := requireFloat32(input, fmt.Sprintf("tape custom %s input %d", name, index)); err != nil {
+		if err := requireFloat32Any(input, fmt.Sprintf("tape custom %s input %d", name, index)); err != nil {
 			return err
 		}
 		if input == output {
 			return fmt.Errorf("tape custom %s: output is also input %d", name, index)
 		}
+		operands = append(operands, input)
+	}
+	resident := false
+	for _, operand := range operands {
+		resident = resident || operand.onDevice()
+	}
+	if resident && t.precision != accel.PrecisionFloat32 {
+		return fmt.Errorf("tape custom %s: tensors on a device need SetPrecision(accel.PrecisionFloat32), because the tape cannot check the kernel that computed the output", name)
+	}
+	if _, err := t.residency("custom "+name, operands...); err != nil {
+		return err
 	}
 	for _, op := range t.ops {
 		if op.output == output {
@@ -668,6 +730,10 @@ func (t *Tape) Custom(name string, inputs []*Tensor, output *Tensor, vjp func(up
 				return fmt.Errorf("tape custom %s: output was already read by %s; record the custom operation before the operations that use its output", name, op.name)
 			}
 		}
+	}
+	if resident {
+		vjp = t.ownResidentGradients(name, output, vjp)
+		t.own(output)
 	}
 	t.ops = append(t.ops, tapeOp{
 		name:   name,
@@ -684,6 +750,9 @@ func (t *Tape) Custom(name string, inputs []*Tensor, output *Tensor, vjp func(up
 // Parameter.Grad only after the whole pass succeeds; a failing pass leaves
 // them where the last successful pass left them.
 func (t *Tape) Backward(loss *Tensor) error {
+	if t.err != nil {
+		return t.err
+	}
 	if loss == nil {
 		return fmt.Errorf("backward loss is nil")
 	}
@@ -725,6 +794,9 @@ func (t *Tape) Backward(loss *Tensor) error {
 // succeeds; a failing pass leaves them where the last successful pass left
 // them.
 func (t *Tape) BackwardFrom(output, upstream *Tensor) error {
+	if t.err != nil {
+		return t.err
+	}
 	if err := t.checkOpen(); err != nil {
 		return err
 	}
@@ -765,7 +837,7 @@ func (t *Tape) backwardFrom(output, seed *Tensor) (err error) {
 	defer func() {
 		t.inBackward = false
 		if err != nil {
-			releaseAll(t.passOwned)
+			t.releaseGradients(t.passOwned, t.owned, t.gradOwned)
 			t.passOwned = nil
 		}
 	}()
@@ -790,8 +862,11 @@ func (t *Tape) backwardFrom(output, seed *Tensor) (err error) {
 				continue
 			}
 			if op.custom {
-				if err := requireFloat32(gradient, fmt.Sprintf("backward %s input %d gradient", op.name, inputIndex)); err != nil {
+				if err := requireFloat32Any(gradient, fmt.Sprintf("backward %s input %d gradient", op.name, inputIndex)); err != nil {
 					return err
+				}
+				if gradient.onDevice() != op.inputs[inputIndex].onDevice() {
+					return fmt.Errorf("backward %s input %d: the gradient and the input must both be on the host or both on a device", op.name, inputIndex)
 				}
 				if !sameShape(gradient.shape, op.inputs[inputIndex].shape) {
 					return fmt.Errorf("backward %s input %d: gradient shape %v does not match input shape %v", op.name, inputIndex, gradient.shape, op.inputs[inputIndex].shape)
@@ -802,7 +877,7 @@ func (t *Tape) backwardFrom(output, seed *Tensor) (err error) {
 			}
 		}
 	}
-	releaseAll(t.gradOwned)
+	t.releaseGradients(t.gradOwned, t.owned, t.passOwned)
 	t.gradOwned, t.passOwned = t.passOwned, nil
 	t.grads = grads
 	for value, parameter := range t.marked {
@@ -835,6 +910,9 @@ func (t *Tape) SGD(rate float32) error {
 		return err
 	}
 	for _, param := range t.params {
+		if param.frozen {
+			continue
+		}
 		value := param.value
 		if err := requireFloat32Any(value, "sgd parameter"); err != nil {
 			return err
@@ -877,6 +955,9 @@ func (t *Tape) SGDMomentum(rate, momentum float32) error {
 		return fmt.Errorf("sgd momentum must be finite and non-negative")
 	}
 	for _, param := range t.params {
+		if param.frozen {
+			continue
+		}
 		value := param.value
 		if err := requireFloat32(value, "sgd momentum parameter"); err != nil {
 			return err
@@ -899,9 +980,11 @@ func (t *Tape) SGDMomentum(rate, momentum float32) error {
 	return nil
 }
 
-// ClipGradNorm clips all tracked gradients by their global L2 norm and
-// returns the norm before clipping. Parameters without a gradient are
-// excluded, matching torch.nn.utils.clip_grad_norm_.
+// ClipGradNorm clips the gradients of the parameters the built-in optimizers
+// update by their global L2 norm and returns the norm before clipping. Frozen
+// parameters and parameters without a gradient are left out, as
+// torch.nn.utils.clip_grad_norm_ leaves out parameters that are not trained;
+// a frozen parameter's gradient is not scaled.
 func (t *Tape) ClipGradNorm(maxNorm float32) (float32, error) {
 	if math.IsNaN(float64(maxNorm)) || math.IsInf(float64(maxNorm), 0) || maxNorm < 0 {
 		return 0, fmt.Errorf("clip grad norm maximum must be finite and non-negative")
@@ -913,6 +996,9 @@ func (t *Tape) ClipGradNorm(maxNorm float32) (float32, error) {
 	}
 	var squaredNorm float64
 	for _, param := range t.params {
+		if param.frozen {
+			continue
+		}
 		gradient := t.grads[param.value]
 		if gradient == nil {
 			continue
@@ -925,6 +1011,9 @@ func (t *Tape) ClipGradNorm(maxNorm float32) (float32, error) {
 	if totalNorm > maxNorm && totalNorm > 0 {
 		scale := maxNorm / totalNorm
 		for _, param := range t.params {
+			if param.frozen {
+				continue
+			}
 			gradient := t.grads[param.value]
 			if gradient == nil {
 				continue
@@ -971,6 +1060,9 @@ func (t *Tape) adamStep(rate, weightDecay float32) error {
 		eps   = float64(1e-8)
 	)
 	for _, param := range t.params {
+		if param.frozen {
+			continue
+		}
 		value := param.value
 		if err := requireFloat32(value, "adam parameter"); err != nil {
 			return err
@@ -1054,6 +1146,26 @@ func sigmoidVJP(output, upstream *Tensor) *Tensor {
 // that these conversions round and cannot be fused with adjacent operations, so
 // every platform returns RN(upstream · RN(1 − RN(y·y))) under IEEE 754 reproducible
 // evaluation (§11).
+// tanhVJPRounded is tanhVJP in PrecisionFloat32Rounded, where a result that is
+// exactly zero is +0 (engineering/decisions/0014), the bits accel.RoundedTanhGrad gives on a
+// device. Only the last product can be exactly zero with a negative sign under
+// IEEE rules: y*y is never negative and 1 - y*y is +0 when it cancels. A
+// nonzero product that underflows keeps its sign, since it is not exactly zero.
+func tanhVJPRounded(output, upstream *Tensor) *Tensor {
+	gradient, _ := newZeroFloat32Tensor(output.shape)
+	for index, value := range output.data {
+		square := float32(value * value)
+		complement := float32(1 - square)
+		u := upstream.data[index]
+		product := float32(u * complement)
+		if product == 0 && (u == 0 || complement == 0) {
+			product = 0
+		}
+		gradient.data[index] = product
+	}
+	return gradient
+}
+
 func tanhVJP(output, upstream *Tensor) *Tensor {
 	gradient, _ := newZeroFloat32Tensor(output.shape)
 	for index, value := range output.data {
@@ -1308,13 +1420,27 @@ func softmaxCrossEntropyForward(logits, labels *Tensor) (*Tensor, error) {
 				maxValue = logits.data[row*classes+class]
 			}
 		}
-		var sum float64
+		// The loss is softplus(-m) with the margin m = z_label - log(sum of the
+		// other exponentials), not -z_label + log(sum): adding the other
+		// exponentials to 1 first loses them once the margin passes about 36.
+		var others float64
 		for class := 0; class < classes; class++ {
-			sum += math.Exp(float64(logits.data[row*classes+class] - maxValue))
+			if class != int(label) {
+				others += math.Exp(float64(logits.data[row*classes+class] - maxValue))
+			}
 		}
-		total += -float64(logits.data[row*classes+int(label)]-maxValue) + math.Log(sum)
+		margin := float64(logits.data[row*classes+int(label)]-maxValue) - math.Log(others)
+		total += softplus(-margin)
 	}
 	return newFloat32Tensor(nil, []float32{float32(total / float64(rows))})
+}
+
+// softplus is log(1+e^x) without overflow or the loss of a small e^x.
+func softplus(x float64) float64 {
+	if x > 0 {
+		return x + math.Log1p(math.Exp(-x))
+	}
+	return math.Log1p(math.Exp(x))
 }
 
 func softmaxCrossEntropyVJP(logits, labels, upstream *Tensor) (*Tensor, error) {
@@ -1337,15 +1463,24 @@ func softmaxCrossEntropyVJP(logits, labels, upstream *Tensor) (*Tensor, error) {
 				maxValue = logits.data[row*classes+class]
 			}
 		}
-		var sum float64
+		label := int(labels.int64Data[row])
+		var sum, others float64
 		for class := 0; class < classes; class++ {
-			sum += math.Exp(float64(logits.data[row*classes+class] - maxValue))
+			e := math.Exp(float64(logits.data[row*classes+class] - maxValue))
+			sum += e
+			if class != label {
+				others += e
+			}
 		}
 		for class := 0; class < classes; class++ {
 			probability := float32(math.Exp(float64(logits.data[row*classes+class]-maxValue)) / sum)
 			gradient.data[row*classes+class] = probability * scale
 		}
-		gradient.data[row*classes+int(labels.int64Data[row])] -= scale
+		// The label's gradient is p-1 = -(sum of the others)/sum. Taking p and
+		// subtracting 1 rounds to exactly 0 once the margin passes about 16.6
+		// in float32, while the other classes' gradients stay nonzero and the
+		// row stops summing to zero.
+		gradient.data[row*classes+label] = float32(-others/sum) * scale
 	}
 	return gradient, nil
 }

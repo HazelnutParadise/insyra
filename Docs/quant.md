@@ -28,11 +28,11 @@ The `quant` package provides quantitative-finance tools for evaluating trading s
 - **Probabilistic forecasting**: `BlockBootstrap`, `PercentileBands` — resample a return series in blocks (moving block or stationary bootstrap) into thousands of simulated equity paths and take percentile bands for a fan chart, reproducible from a seed
 - **Text tone**: `ToneCounts`, `DailyTone` — count positive and negative words from a lexicon (with negation, for English or Chinese) and add them up by trading day without looking ahead
 - **Event studies and signal buckets**: `EventStudy`, `SignalBuckets`, `AbnormalReturns` — forward excess returns after events or by signal bucket, with a monthly Newey-West t-test; abnormal returns and CAR from before to after each event; and the bias indicators (`ta.Bias`, `ta.BiasZ`) that feed them
-- **Signal backtest**: `BacktestSignal` — a 0–1 position signal into a net return series with a one-row delay, cash returns and separate buy and sell costs
-- **Cross-sectional sorting**: `QuantileSort` — sort the stocks of every date into signal groups and report each group's mean return and the top-minus-bottom spread
+- **Signal backtest**: `BacktestSignal` — a position signal from -1 (short) to 1 (long) into a net return series with a one-row delay, cash returns, separate buy and sell costs and a borrow fee on shorts
+- **Cross-sectional sorting**: `QuantileSort` — sort the stocks of every date into signal groups and report each group's mean return and the top-minus-bottom spread; `MomentumPortfolios` — Jegadeesh and Titman momentum portfolios with overlapping holding periods
 - **Cross-sectional regression**: `FamaMacBeth` — regress every date's returns on several characteristics and test each coefficient's time average with a Newey-West t-test
 - **Sharpe comparison**: `SharpeDifferenceTest` — Jobson-Korkie test with Memmel's correction for whether two return series have the same Sharpe ratio
-- **Portfolio optimization**: `OptimizePortfolio`, `OptimizePortfolioMoments`, `EfficientFrontier` — mean-variance weights under a sum-to-one and per-asset box constraint, for minimum variance, a target return, or maximum Sharpe, plus the frontier between them
+- **Portfolio optimization**: `OptimizePortfolio`, `OptimizePortfolioMoments`, `EfficientFrontier` — mean-variance weights under per-asset bounds, for minimum variance, a target return, maximum Sharpe or mean-variance utility, plus the frontier between them; a rebalance can account for transaction costs and cap turnover, and the book can be dollar neutral, leverage capped or neutral to industries and factors
 
 Unlike the [`finance`](./finance.md) package (which uses high-precision `decimal.Decimal` for TVM, NPV/IRR, and bond pricing), `quant` works with ordinary floating-point numbers — the industry convention for return/equity analytics, where statistical noise dwarfs floating-point error.
 
@@ -718,11 +718,13 @@ res, err := quant.AbnormalReturns(prices, events, dates, quant.AbnormalReturnsOp
 func BacktestSignal(signal, assetReturns insyra.IDataList, opts ...BacktestOptions) (*BacktestResult, error)
 ```
 
-`signal[t]` is the position from 0 to 1 decided from the close of row `t`. It takes effect one row later, so the position during row `t` is `signal[t-1]` and the asset return of row `t` is never earned by a signal that saw it. Row 0 is held at `InitialPosition` (default 0).
+`signal[t]` is the position from -1 (fully short) to 1 (fully long) decided from the close of row `t`. It takes effect one row later, so the position during row `t` is `signal[t-1]` and the asset return of row `t` is never earned by a signal that saw it. Row 0 is held at `InitialPosition` (default 0).
 
 The return of a row is `position * assetReturn + (1 - position) * cashReturn` less `BuyCost` times the position added and `SellCost` times the position removed at the start of that row. The portfolio is taken to be rebalanced to the target every row, so drift is ignored.
 
-`BacktestOptions` holds `CashReturns` (a list; nil means 0), `BuyCost`, `SellCost` (fractions of the portfolio traded, from 0 up to 1) and `InitialPosition`. The result has `NetReturns`, `Positions` (the share in the asset during each row), `Turnover` (how much was traded at the start of each row) and `Trades` (rows on which the position changed). Feed `NetReturns` to `SharpeRatio` or `MaxDrawdown`.
+A negative position is a short of that share of the portfolio. At -1 the row return is `-assetReturn + 2 * cashReturn`: the capital and the proceeds of the sale, held as collateral, both earn the cash return, which is the usual simple model of a fully collateralised short. `BorrowFee`, a fraction of the short position charged on every row held below 0, is the cost of borrowing the asset (in practice the cash rate less the rebate the lender pays). Use total returns, so that a dividend the short owes is already in `assetReturn`. Going from 1 to -1 removes 2 of position, so it pays twice `SellCost` and `Turnover` is 2; `Trades` counts the rows on which the position changed. Margin requirements are not modelled.
+
+`BacktestOptions` holds `CashReturns` (a list; nil means 0), `BuyCost`, `SellCost` and `BorrowFee` (fractions, from 0 up to 1) and `InitialPosition` (from -1 to 1). The result has `NetReturns`, `Positions` (the share in the asset during each row), `Turnover` (how much was traded at the start of each row) and `Trades` (rows on which the position changed). Feed `NetReturns` to `SharpeRatio` or `MaxDrawdown`.
 
 ```go
 swings, err := ta.ZigZag(close, 0.10)
@@ -760,6 +762,48 @@ Every day, sorts the stocks into `n` groups by a signal and reports each group's
 res, err := quant.QuantileSort(panel, "date", "signal", []string{"ret_5d"}, 5)
 spread := res.Spread.GetColByName("spread_ret_5d")
 sharpe, err := quant.SharpeRatio(spread, 0, 252)
+```
+
+### MomentumPortfolios
+
+```go
+func MomentumPortfolios(table insyra.IDataTable, dateCol, stockCol, returnCol string, formation, groups int, opts ...MomentumOptions) (*MomentumResult, error)
+```
+
+Jegadeesh and Titman's (1993) momentum portfolios, the standard check of whether past winners keep winning. Each month the stocks are ranked by their return over the past `formation` months and cut into `groups` groups; a group is held for `Hold` months, and since a new portfolio is formed every month, `Hold` of them overlap and the month's return is their equal-weighted average. Winners minus losers is the momentum return.
+
+The table is in long form, one row per stock and month, like `QuantileSort`. `dateCol`, `stockCol` and `returnCol` are column names, or Excel-style letters when no column has that name, and `returnCol` holds simple (not log) returns, `nil` or `NaN` where missing. Months are the dates in the order they first appear and must be consecutive; a stock must not appear twice in a month. A stock is ranked when every return of its formation period is present; its formation return is the compounded `(1 + r)` product less 1. Equal signals share a group, as in `QuantileSort`. Stocks are equally weighted inside a group, and one with no return in a holding month is left out of that month's average. A group with no return at all in one of the overlapping portfolios has no defined return that month and is `NaN`. A stock whose compounded formation return overflows is not ranked. A month is reported once `Hold` portfolios have been formed, and at least `groups` stocks must be ranked for a portfolio to be formed.
+
+**Options (`MomentumOptions`)**
+
+- `Skip`: months between the end of the formation period and the first month held. `0` (default) is Jegadeesh and Titman's baseline; `1` is the convention of Carhart (1997) and the Fama-French momentum factor, which ranks on months t-12 to t-2.
+- `Hold`: months a portfolio is held; `0` means 1.
+
+**Result (`MomentumResult`)**
+
+- `Groups`: one row per reported month, with `date` and `group_1` (the losers) to `group_n` (the winners).
+- `LongShort`: the winners' return minus the losers' for each row of `Groups`.
+- `Turnover`: the rows and columns of `Groups`, each group's turnover in the month (below).
+- `LongShortTurnover`: the winners' turnover plus the losers' for each row, the turnover of the spread.
+- `Skipped`: months left out because a portfolio they average could not be formed, and why.
+
+`Turnover` is the share of a group traded at the start of the month, `sum over stocks of |w_m - w_(m-1)+|` (DeMiguel, Garlappi and Uppal 2009). `w_m` is the stock's weight in the month, the one the return is computed with: the sum over the `Hold` overlapping portfolios of `1/Hold` divided by the number of that portfolio's group stocks with a return in the month, so a stock held by several portfolios counts once. `w_(m-1)+` is its weight at the end of the month before, after that month's return has moved it: `w_(m-1) * (1 + r_(m-1))`, divided by the sum of those values over the group. 2 means the whole group was sold and bought again. Multiply by a one-way cost to get the month's trading cost (Novy-Marx and Velikov 2016):
+
+```go
+cost := 0.0025 // 25 basis points each way
+gross, turn := res.LongShort.Data(), res.LongShortTurnover.Data()
+net := make([]float64, len(gross))
+for i := range gross {
+    net[i] = gross[i].(float64) - cost*turn[i].(float64) // NaN where the turnover is
+}
+```
+
+A stock with no return in a month is taken as sold at its start and bought again when its return comes back, and a stock that stops trading is sold in full. `Turnover` is `NaN` in the first reported month, in a month after a skipped one, when the group's return is `NaN` in the month or the month before, and when the drifted weights sum to zero or less. It uses the same two-sided sum as `BacktestSignal`'s `Turnover`, but `BacktestSignal` compares positions as they were set, while this one lets each weight drift with its return first, so a group whose stocks stay the same still has turnover when their returns differ, from bringing them back to equal weights.
+
+```go
+res, err := quant.MomentumPortfolios(panel, "date", "stock", "ret", 6, 10, quant.MomentumOptions{Skip: 1, Hold: 6})
+sharpe, err := quant.SharpeRatio(res.LongShort, 0, 12)
+fmt.Println(res.LongShortTurnover.Clone().ClearNaNs().Mean()) // the spread's average monthly turnover
 ```
 
 ### FamaMacBeth
@@ -818,7 +862,7 @@ It is a closed formula, cheap enough for thousands of series. It assumes roughly
 
 The other tools here judge a strategy that already exists. This one decides the holding: given per-period returns for several assets, what fraction of capital belongs in each? `OptimizePortfolio` answers that in the mean-variance sense (Markowitz) — the portfolio with the least variance, the least variance at a chosen expected return, or the best per-period Sharpe ratio.
 
-The solver is pure Go, so no Python or external optimizer is involved, and the price of that is a deliberately narrow constraint set: weights sum to 1 and each one sits in its own interval. Sector caps, turnover limits, cardinality constraints, and transaction costs are not expressible.
+The solver is pure Go, so no Python or external optimizer is involved. By default the weights sum to 1 and each one sits in its own interval. A rebalance adds the holdings it starts from, a cost per unit traded and a turnover limit; a long-short book changes the budget and caps the gross, long and short exposure; and linear equalities make the book neutral to industries or factors. Cardinality constraints (at most k holdings) are not expressible.
 
 ### Types
 
@@ -829,6 +873,7 @@ const (
     MinimumVariance PortfolioObjective = iota // minimize w'Σw            (zero value)
     TargetReturn                              // minimize w'Σw s.t. μ'w = TargetReturn
     MaximumSharpe                             // maximize (μ'w − rf)/√(w'Σw)
+    MaximumUtility                            // maximize μ'w − λ·w'Σw − Σ cᵢ|wᵢ − w0ᵢ|
 )
 
 type PortfolioConfig struct {
@@ -837,19 +882,40 @@ type PortfolioConfig struct {
     RiskFreeRate  float64   // per period; used by MaximumSharpe and to report SharpeRatio
     MinWeight     []float64 // per asset, column order; nil means 0 for every asset
     MaxWeight     []float64 // per asset, column order; nil means 1 for every asset
-    Tolerance     float64   // projected-gradient stopping threshold; default 1e-10
-    MaxIterations int       // default 10000
+    Tolerance     float64   // stopping threshold; default 1e-10
+    MaxIterations int       // default 10000 (projected gradient) or 200 (interior point)
+
+    // Rebalancing; the zero values change nothing.
+    RiskAversion        float64            // λ; required by MaximumUtility, refused elsewhere
+    CurrentWeights      []float64          // w0, holdings before the trade; nil means cash
+    TransactionCostRate []float64          // cᵢ, cost per unit of weight traded; MaximumUtility only
+    MaxTurnover         *float64           // Σ|w − w0| ≤ limit; nil means no limit
+    NetExposure         *float64           // Σw; nil means 1
+    MaxGrossExposure    *float64           // Σ|w| ≤ limit
+    MaxLongExposure     *float64           // sum of the positive weights ≤ limit
+    MaxShortExposure    *float64           // sum of |negative weights| ≤ limit
+    Equalities          []LinearConstraint // Coefficients·w = Value, one row each
+}
+
+type LinearConstraint struct {
+    Coefficients []float64 // one per asset, column order
+    Value        float64
 }
 
 type PortfolioResult struct {
-    Weights        []float64 // sums to 1, inside the bounds, in column order
-    AssetNames     []string  // same order as Weights
-    ExpectedReturn float64   // μ'w, per period
-    Variance       float64   // w'Σw, per period
-    Volatility     float64   // √Variance, per period
-    SharpeRatio    float64   // (ExpectedReturn − RiskFreeRate) / Volatility, per period
-    Iterations     int
-    Converged      bool
+    Weights         []float64 // sums to NetExposure, meets every constraint, in column order
+    AssetNames      []string  // same order as Weights
+    ExpectedReturn  float64   // μ'w, per period, before transaction costs
+    Variance        float64   // w'Σw, per period
+    Volatility      float64   // √Variance, per period
+    SharpeRatio     float64   // (ExpectedReturn − NetExposure·RiskFreeRate) / Volatility, per period
+    Turnover        float64   // Σ|w − w0|
+    TransactionCost float64   // Σ cᵢ|wᵢ − w0ᵢ|
+    GrossExposure   float64   // Σ|w|
+    LongExposure    float64   // sum of the positive weights
+    ShortExposure   float64   // sum of |negative weights|
+    Iterations      int
+    Converged       bool
 }
 
 func (r *PortfolioResult) Weight(name string) (float64, bool)
@@ -865,7 +931,7 @@ func OptimizePortfolio(returns insyra.IDataTable, cfg PortfolioConfig) (*Portfol
 
 **Bounds.** The default box is `[0, 1]` per asset: long-only, no leverage. A short position requires an explicit negative `MinWeight` — the package will not infer it. Bounds must be feasible: `Σ MinWeight ≤ 1 ≤ Σ MaxWeight`, and `MinWeight[i] ≤ MaxWeight[i]`.
 
-**Objectives.** `MinimumVariance` ignores the expected returns entirely, which is why it is the usual choice when you distrust your return forecasts. `TargetReturn` adds `μ'w = TargetReturn` and fails before iterating if that target is outside the range the bounds allow. `MaximumSharpe` searches along the efficient frontier for the best `(μ'w − RiskFreeRate) / √(w'Σw)`.
+**Objectives.** `MinimumVariance` ignores the expected returns entirely, which is why it is the usual choice when you distrust your return forecasts. `TargetReturn` adds `μ'w = TargetReturn` and fails before iterating if that target is outside the range the constraints allow. `MaximumSharpe` searches along the efficient frontier for the best `(μ'w − RiskFreeRate) / √(w'Σw)`. `MaximumUtility` maximizes `μ'w − RiskAversion·w'Σw`, less the cost of the trade when `TransactionCostRate` is set; it is the objective a cost belongs in, because the cost is in return units like `μ'w`. This is the utility skfolio calls `MAXIMIZE_UTILITY`; PyPortfolioOpt writes it with `½·λ`, so its `risk_aversion` is twice this `RiskAversion`. λ does not change with the return frequency, but it does with the units: returns in percent need a λ a hundred times smaller than the same returns as fractions.
 
 ### OptimizePortfolioMoments
 
@@ -881,13 +947,67 @@ The same solver on moments you supply, which is the seam for shrinkage estimator
 func EfficientFrontier(returns insyra.IDataTable, points int, cfg PortfolioConfig) ([]PortfolioResult, error)
 ```
 
-`points` target-return solves spread evenly between the minimum-variance portfolio's expected return and the largest return attainable under the bounds, returned in increasing `ExpectedReturn`. `cfg.Objective` and `cfg.TargetReturn` are ignored; the bounds, tolerance, and risk-free rate are used. `points` below 2 is an error.
+`points` target-return solves spread evenly between the minimum-variance portfolio's expected return and the largest return attainable under the constraints, returned in increasing `ExpectedReturn`. `cfg.Objective` and `cfg.TargetReturn` are ignored; the bounds, the rebalancing limits, the tolerance and the risk-free rate are used. `RiskAversion` and `TransactionCostRate` belong to `MaximumUtility` and must be left unset. `points` below 2 is an error.
+
+### Rebalancing, costs and exposure
+
+A strategy that rebalances already holds a portfolio, and moving away from it costs money. Set `CurrentWeights` to what the portfolio holds just before the trade: last period's weights after that period's returns have moved them, which are not last period's targets. `nil` means starting from cash.
+
+- **Costs.** `TransactionCostRate[i]` is the cost of trading one unit of weight in asset `i`, and `MaximumUtility` subtracts `Σ cᵢ|wᵢ − w0ᵢ|` from the utility, so a trade is made only when its expected gain pays for it (the linear cost model of PyPortfolioOpt's `transaction_cost` and skfolio's `transaction_costs`). The cost is in the same per-period units as the returns. A one-off cost is usually spread over the periods you expect to hold the position: with monthly returns, a 0.3% one-way cost on a position held about a year is roughly `0.003 / 12`. How far to spread it is a judgement about how much you dislike trading, and Boyd et al. (2017, §4.7) treat it as exactly that. A cost that differs between buying and selling, such as Taiwan's sell-side transaction tax, is approximated by its average one-way rate. `ExpectedReturn` does not subtract the cost; `TransactionCost` reports it separately.
+- **Turnover.** `MaxTurnover` caps `Σ|wᵢ − w0ᵢ|`, counted on both sides: selling everything and buying a new portfolio is 2. It works with every objective except `MaximumSharpe`. `new(0.0)` keeps `CurrentWeights`, which then have to meet every other constraint. Starting from cash with `NetExposure` 1 needs a turnover of at least 1, and a smaller limit is refused before solving.
+- **Budget and leverage.** `NetExposure` is `Σw`: 1 by default, 0 for a dollar-neutral book. A budget other than 1 needs shorts, and `MinWeight` left `nil` is refused, since it would allow none. `MaxGrossExposure` caps `Σ|w|`, `MaxLongExposure` the sum of the long weights and `MaxShortExposure` the sum of the short ones, written as a positive number. A 130/30 fund is `NetExposure` 1 with `MaxLongExposure` 1.3 and `MaxShortExposure` 0.3. Gross exposure can only be capped, not fixed: the set of portfolios with `Σ|w|` exactly 1 is not convex, so no solver could promise its best one. cvxportfolio and skfolio offer the same caps and no equality.
+- **Neutrality.** Each `LinearConstraint` adds `Coefficients·w = Value`. An industry-neutral book has one row per industry, 1 for its stocks and 0 elsewhere, with `Value` 0; a market-neutral one adds the betas with `Value` 0. A row the others already imply, such as the last industry of a set that covers every stock in a dollar-neutral book, is dropped. Rows that contradict each other are an error.
+- **Cash.** There is no cash asset. When `Σw` differs from `Σ w0`, the difference goes to or comes from cash at no cost.
+
+`SharpeRatio` subtracts the risk-free return of the capital actually invested, `NetExposure · RiskFreeRate`, which is the usual formula for a fully invested portfolio and `μ'w / σ` for a dollar-neutral one.
+
+A Taiwanese monthly rebalance with a cost and a turnover limit:
+
+```go
+cost := make([]float64, len(held))
+for i := range cost {
+    cost[i] = 0.003425 / 12 // a 0.685% round trip, half of it each way, spread over a year
+}
+res, err := quant.OptimizePortfolio(monthlyReturns, quant.PortfolioConfig{
+    Objective:           quant.MaximumUtility,
+    RiskAversion:        3,
+    CurrentWeights:      held, // this month's holdings after last month's returns
+    TransactionCostRate: cost,
+    MaxTurnover:         new(0.4),
+})
+if err != nil {
+    return err
+}
+fmt.Println(res.Turnover, res.TransactionCost)
+```
+
+A dollar-neutral, industry-neutral and beta-neutral long-short book:
+
+```go
+res, err := quant.OptimizePortfolioMoments(mu, sigma, names, quant.PortfolioConfig{
+    Objective:        quant.MaximumUtility,
+    RiskAversion:     5,
+    NetExposure:      new(0.0),
+    MaxGrossExposure: new(1.0),
+    MinWeight:        lower, // -0.05 for every stock
+    MaxWeight:        upper, // 0.05 for every stock
+    Equalities: []quant.LinearConstraint{
+        {Coefficients: semis, Value: 0}, // 1 for the semiconductor stocks, 0 elsewhere
+        {Coefficients: banks, Value: 0},
+        {Coefficients: betas, Value: 0},
+    },
+})
+```
+
+A cap based on average daily traded value, such as at most 1% of it, needs no field of its own: convert it to a weight per asset and pass it as `MaxWeight`.
 
 ### How it is solved, and what `Converged` means
 
-Accelerated projected gradient on the convex quadratic, with an exact Euclidean projection onto `{w : Σw = 1, lo ≤ w ≤ hi}` found by bisecting a single scalar. The step size comes from the largest eigenvalue of Σ by power iteration, momentum restarts whenever the extrapolated step turns back on itself, and the target-return equality is carried by an augmented Lagrangian on top of the same projection. Maximum Sharpe is a golden-section search over target returns, which works because Sharpe is unimodal along the frontier.
+Without the rebalancing fields: accelerated projected gradient on the convex quadratic, with an exact Euclidean projection onto `{w : Σw = 1, lo ≤ w ≤ hi}` found by bisecting a single scalar. The step size comes from the largest eigenvalue of Σ by power iteration, momentum restarts whenever the extrapolated step turns back on itself, and the target-return equality is carried by an augmented Lagrangian on top of the same projection. Maximum Sharpe is a golden-section search over target returns, which works because Sharpe is unimodal along the frontier.
 
-`Converged` reports whether the projected-gradient step fell below `Tolerance` before `MaxIterations`. **Reaching the iteration cap is not an error**: the best weights found are returned with `Converged: false`, so a nearly singular covariance degrades into a slower, flagged answer rather than a failure. Always check the flag before trusting weights from strongly correlated assets.
+`MaximumUtility`, a cost, a turnover or exposure limit, a budget other than 1 or an equality goes to a primal-dual interior-point method instead: Mehrotra's predictor-corrector (Nocedal and Wright, *Numerical Optimization*, 2006, §16.6). The absolute values become extra variables, one per asset for the trade and one each for the long and short part of a weight, and the Newton system is reduced back to one row per asset, so 500 assets with every limit at once solve in a fraction of a second. Fields that change nothing, such as `NetExposure` 1 or `CurrentWeights` with no cost or limit, keep the projected gradient and the same weights as before. A target return at the very end of the attainable range is moved inside it by 1e-10 of the range, because the solver needs some room on either side of the constraint. The rebalancing results agree with cvxpy (Clarabel) to about 1e-11 on the utility.
+
+`Converged` reports whether the projected-gradient step, or the interior-point method's relative residuals and duality gap, fell below `Tolerance` before `MaxIterations`. **Reaching the iteration cap is not an error**: the best weights found are returned with `Converged: false`, so a nearly singular covariance degrades into a slower, flagged answer rather than a failure. When the interior-point method stops short, a second solve with only the constraints checks that some portfolio meets them all; when none does, the call returns an error instead. A non-finite `TargetReturn` or `RiskFreeRate` is an error too. Always check the flag before trusting weights from strongly correlated assets.
 
 ### Per-period Sharpe
 
@@ -895,7 +1015,7 @@ Accelerated projected gradient on the convex quadratic, with an exact Euclidean 
 
 ### Not covered
 
-General linear constraints (sector caps, turnover), cardinality limits, transaction costs, Black–Litterman, and shrinkage estimators are out of scope. The moments entry point is the seam for estimator work: compute μ and Σ however you like and pass them in.
+Linear inequalities other than the limits above (a sector cap, for example), maximum Sharpe under the rebalancing constraints, cardinality limits, Black–Litterman and shrinkage estimators are out of scope. The moments entry point is the seam for estimator work: compute μ and Σ however you like and pass them in.
 
 ---
 

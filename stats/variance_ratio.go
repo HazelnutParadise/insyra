@@ -21,18 +21,26 @@ type VarianceRatioResult struct {
 	ZRobust, PRobust float64
 }
 
+// VarianceRatioResults is the result of VarianceRatio, one entry per holding
+// period in the order given. Show prints it as a table.
+type VarianceRatioResults []VarianceRatioResult
+
 // VarianceRatio tests whether returns follow a random walk by comparing the
 // variance of q-period returns with q times the variance of one-period returns
 // (Lo and MacKinlay 1988). A ratio above 1 means returns trend (positive
 // autocorrelation), below 1 that they reverse.
 //
-// returns are single-period returns, ideally log returns, so that q-period
-// returns are their sums. It computes the unbiased estimators and the
-// overlapping q-period sums of Lo and MacKinlay, with n the number of
-// returns, and gives both the homoscedastic z and the heteroskedasticity-robust
+// returns are single-period changes, which need not be stock returns: any
+// series of per-period changes works (an exchange-rate change, a daily
+// temperature difference). Pass log returns for a price, or first differences
+// for a level series, never the price itself. Changes must add up over q
+// periods, which log returns do, so q-period returns are their sums.
+//
+// It computes the unbiased estimators and the overlapping q-period sums of Lo
+// and MacKinlay, with n the number of returns, and gives both the homoscedastic z and the heteroskedasticity-robust
 // z*. Each q must be between 2 and n-1. The p-values come from the standard
 // normal distribution, which is an asymptotic result and needs a long series.
-func VarianceRatio(returns insyra.IDataList, qs ...int) ([]VarianceRatioResult, error) {
+func VarianceRatio(returns insyra.IDataList, qs ...int) (VarianceRatioResults, error) {
 	if len(qs) == 0 {
 		return nil, errors.New("at least one holding period q is needed")
 	}
@@ -55,7 +63,7 @@ func VarianceRatio(returns insyra.IDataList, qs ...int) ([]VarianceRatioResult, 
 		d[i] = v - mu
 		ss += d[i] * d[i]
 	}
-	if ss == 0 {
+	if ss == 0 || allEqualF64(x) {
 		return nil, errors.New("returns have no variance")
 	}
 	varA := ss / (nf - 1)
@@ -64,7 +72,7 @@ func VarianceRatio(returns insyra.IDataList, qs ...int) ([]VarianceRatioResult, 
 		cum[i+1] = cum[i] + v
 	}
 
-	out := make([]VarianceRatioResult, len(qs))
+	out := make(VarianceRatioResults, len(qs))
 	for k, q := range qs {
 		qf := float64(q)
 		var sq float64

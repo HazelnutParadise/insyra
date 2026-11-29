@@ -155,7 +155,7 @@ if err != nil {
 type CSVReadOptions struct {
     FirstColToRowNames bool
     FirstRowToColNames bool
-    Encoding           string // "" or "auto" detects from the first bytes; ignored for a string, which is UTF-8
+    Encoding           string // "" or "auto" detects from the first bytes; a name insyra cannot decode is an error; ignored for a string, which is UTF-8
     RawStrings         bool   // keep every cell as its original string; skip type inference
     AllowRaggedRows    bool   // pad short rows; keep long rows in extra columns
     TrimLeadingSpace   bool   // ignore leading spaces before fields and quotes
@@ -510,8 +510,10 @@ dt, err := insyra.ReadSQL(db, "events", insyra.ReadSQLOptions{
 
 ### ReadExcelSheet
 
+> **Deprecated:** use [`excel.Read`](excel.md) from the `excel` package. This function is removed in 0.4.
+
 ```go
-func ReadExcelSheet(filePath string, sheetName string, setFirstColToRowNames bool, setFirstRowToColNames bool) (*DataTable, error)
+func ReadExcelSheet(filePath string, sheetName string, setFirstColToRowNames bool, setFirstRowToColNames bool, rawStrings ...bool) (*DataTable, error)
 ```
 
 **Description:** Reads a specific sheet from an Excel file and loads the data into a new DataTable.
@@ -522,6 +524,7 @@ func ReadExcelSheet(filePath string, sheetName string, setFirstColToRowNames boo
 - `sheetName`: The name of the sheet to read.
 - `setFirstColToRowNames`: If `true`, the first column of the sheet will be used as the row names for the DataTable.
 - `setFirstRowToColNames`: If `true`, the first row of the sheet will be used as the column names for the DataTable.
+- `rawStrings` (optional): `true` keeps every cell as text. `false` types the columns the way CSV reading does: all whole numbers become `int64`, all numbers become `float64`, any other value keeps the column as text, and an empty cell in a numeric column becomes `NaN`. Left out, every cell stays text and one warning is logged, because **from 0.4 columns are typed by default**: pass `true` or `false` now to choose. Passing more than one value is an error.
 
 **Returns:**
 
@@ -539,8 +542,10 @@ if err != nil {
 
 ### ReadExcel — from any source
 
+> **Deprecated:** use [`excel.ReadFrom`](excel.md) from the `excel` package. This function is removed in 0.4.
+
 ```go
-func ReadExcel(r io.Reader, sheetName string, setFirstColToRowNames bool, setFirstRowToColNames bool) (*DataTable, error)
+func ReadExcel(r io.Reader, sheetName string, setFirstColToRowNames bool, setFirstRowToColNames bool, rawStrings ...bool) (*DataTable, error)
 ```
 
 **Description:** Reads one sheet of a workbook that is not a file on disk — an upload, an HTTP response, a zip entry — the same way `ReadExcelSheet` reads a path.
@@ -698,6 +703,8 @@ fmt.Println(jsonStr)
 
 ### ToExcel
 
+> **Deprecated:** use [`excel.Write`](excel.md) from the `excel` package. This function is removed in 0.4.
+
 ```go
 func (dt *DataTable) ToExcel(filePath string, opts ExcelWriteOptions) error
 
@@ -728,6 +735,8 @@ if errors.Is(err, insyra.ErrSheetExists) {
 ```
 
 ### WriteExcel — to any destination
+
+> **Deprecated:** use [`excel.WriteTo`](excel.md) from the `excel` package. This function is removed in 0.4.
 
 ```go
 func (dt *DataTable) WriteExcel(w io.Writer, opts ExcelWriteOptions) error
@@ -865,6 +874,8 @@ func (dt *DataTable) Merge(other *DataTable, direction MergeDirection, mode Merg
 
 - `*DataTable`: A new DataTable containing the merged data.
 - `error`: An error if the key is not found or the mode/direction is invalid.
+
+**Row order of a horizontal merge:** the matched rows come grouped by key, in the order each key first appears in the left table (the right table for `MergeModeRight`). Within a key, each row of that table is paired with every matching row of the other table, both in their own order. The unmatched rows of that table follow, in their order, and an outer merge then adds the other table's unmatched rows. This differs from pandas, which keeps the left table's row order: left keys `a, b, a` with every key matched come back as `a, a, b`, not `a, b, a`.
 
 **Example (Horizontal Merge):**
 
@@ -1066,6 +1077,8 @@ long, err := dt.Unpivot(insyra.UnpivotConfig{
 
 ### Categorical Encoding
 
+> **Deprecated:** the encoding methods, their options and encoders move to the [`preprocess`](preprocess.md#categorical-encoding) package, which reads a bare string column as an Excel-style index and a column name as `insyra.Name("price")`. They are removed in 0.4. See [Replacing the core methods](preprocess.md#replacing-the-core-methods).
+
 ```go
 func (dt *DataTable) OneHotEncode(opts OneHotOptions) (*DataTable, *OneHotEncoder, error)
 func (dt *DataTable) LabelEncode(opts LabelEncodeOptions) (*DataTable, *LabelEncoder, error)
@@ -1224,6 +1237,8 @@ func main() {
 
 ### Feature Scaling
 
+> **Deprecated:** the scaling methods and the scaler types move to the [`preprocess`](preprocess.md#feature-scaling) package, which reads a bare string column as an Excel-style index and a column name as `insyra.Name("price")`. They are removed in 0.4. See [Replacing the core methods](preprocess.md#replacing-the-core-methods).
+
 ```go
 func (dt *DataTable) StandardScale(cols ...string) (*DataTable, *StandardScaler, error)
 func (dt *DataTable) MinMaxScale(featureMin, featureMax float64, cols ...string) (*DataTable, *MinMaxScaler, error)
@@ -1340,6 +1355,8 @@ func main() {
 ```
 
 ### Fitted Missing-Value Imputation
+
+> **Deprecated:** `SimpleImputer` and its options move to the [`preprocess`](preprocess.md#fitted-missing-value-imputation) package, which reads a bare string column as an Excel-style index and a column name as `insyra.Name("price")`. They are removed in 0.4. See [Replacing the core methods](preprocess.md#replacing-the-core-methods).
 
 ```go
 type ImputationStrategy string
@@ -3703,6 +3720,8 @@ colIndices := dt.FindColsIfAllElementsContainSubstring("data")
 
 `SliceRows` and `SliceCols` take a contiguous range of rows or columns the way `s[from:to]` slices a Go slice: `from` is included and `to` is not. `SliceRows` takes positions with `0 <= from <= to <= NumRows()`. `SliceCols` takes each bound either as an Excel-style letter (`"B"`) or as an int position (`1`), so `"B"` and `1` mark the same column; `nil` leaves that end open, and an int bound may be negative, counting from the end, or `NumCols()`, one past the last column. A bound the method cannot use is an error recorded on the table, and the result is an empty DataTable. Both return a new table that owns its data.
 
+`ColRange` is the column version that includes both ends, like Excel's `B:D`, pandas' `df.loc[:, "open":"volume"]` and CCL's `A:C`: `ColRange("B", "D")` keeps column D, where `SliceCols("B", "D")` stops before it. Use `SliceCols` when you think in positions, `ColRange` when you name the first and the last column you want.
+
 ### SliceRows
 
 ```go
@@ -3757,6 +3776,47 @@ A bound that picks no column (a letter past the last column, an int outside `-Nu
 fromB := dt.SliceCols("B", nil)    // columns B, C, D, ...
 firstTwo := dt.SliceCols(nil, "C") // columns A and B
 lastTwo := dt.SliceCols(-2, nil)   // the last two columns
+```
+
+### ColRange
+
+```go
+func (dt *DataTable) ColRange(from, to any) *DataTable
+```
+
+**Description:** Returns the columns from `from` through `to`, both included. The result keeps every row, the row names and the table's name, and owns its data.
+
+Each bound is a column selector with two spellings, an Excel-style letter or an int position, and both spellings of one column are the same bound: on a table whose columns are named `a`, `b`, `c`, `d`, the calls `ColRange("B", "D")` and `ColRange(1, 3)` both return columns B, C and D.
+
+| Call (columns `a` to `d`) | Columns returned |
+| --- | --- |
+| `ColRange("B", "D")`, `ColRange(1, 3)` | B, C, D |
+| `ColRange("B", "B")` | B only (`SliceCols("B", "B")` is an empty table) |
+| `ColRange("C", nil)` | C, D |
+| `ColRange(nil, "B")` | A, B |
+| `ColRange(nil, nil)` | A, B, C, D |
+| `ColRange(-2, nil)` | C, D (a negative int counts from the end and names that column) |
+
+**Parameters:**
+
+- `from`: The first column to keep: a letter or an int position; `nil` for the first column.
+- `to`: The last column to keep, in the same forms; `nil` for the last column.
+
+Every bound must be a column the table has. Unlike `SliceCols`, an int equal to `NumCols()` is out of range, because there is no column there to include. A bound that picks no column (a letter past the last column, an int outside `-NumCols()` to `NumCols()-1`), a value of another type, or a `from` that comes after `to` records an error on the table and returns an empty DataTable. `ColRange(nil, nil)` on a table with no columns is not an error; it returns an empty DataTable. When columns have unequal lengths, the shorter ones are padded with `nil` to the table's longest column.
+
+**Returns:**
+
+- `*DataTable`: New DataTable with the columns in the range
+
+**Example:**
+
+```go
+bToD := dt.ColRange("B", "D")   // columns B, C, D, D included
+fromC := dt.ColRange("C", nil)  // columns C, D, ...
+lastTwo := dt.ColRange(-2, nil) // the last two columns
+if err := dt.Err(); err != nil {
+    // a bound was not a column of the table, or from came after to
+}
 ```
 
 ## Filtering
@@ -4312,7 +4372,7 @@ dt.Summary() // Displays summary to console
 func (dt *DataTable) Size() (numRows int, numCols int)
 ```
 
-**Description:** Returns the dimensions of the DataTable.
+**Description:** Returns the dimensions of the DataTable. The row count is the length of the longest column; a shorter column reads as `nil` past its end. A table with no columns therefore has no rows: removing its last column also removes its row names.
 
 **Parameters:**
 
@@ -4422,6 +4482,23 @@ func (dt *DataTable) ShowTo(w io.Writer) // same output, written to w instead of
 
 ```go
 dt.Show() // Display table content in console
+```
+
+A cell that holds another table or list is shown as `<DataTable>` or `<DataList>` rather than expanded.
+
+### String
+
+```go
+func (dt *DataTable) String() string
+```
+
+**Description:** Returns the view `Show` prints, without colour and laid out for an 80-column terminal whatever the real terminal and `Config` say, so `fmt.Println(dt)`, `%v` and `%s` print the table. Like `Show` it is a preview: a table of more than 25 rows shows its first 20 and last 5 rows. A cell holding another table or list is shown as a one-line summary, so a table that holds itself still prints.
+
+**Example:**
+
+```go
+fmt.Println(dt)  // the table, as Show prints it but without colour
+s := dt.String() // the same text, e.g. for a log or a golden file
 ```
 
 ### ShowRange

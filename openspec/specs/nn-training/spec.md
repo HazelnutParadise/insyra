@@ -499,3 +499,32 @@ In `PrecisionFloat32Rounded`, the gradient SHALL be `g[c] = round(p[c] * scale)`
 - **WHEN** the gradient is computed on host and device
 - **THEN** every element has the same bits
 
+### Requirement: A tape seeds its generator on its first draw
+The system SHALL create a tape's random generator only when something first draws from it, and SHALL seed it with the seed given to `NewTape`, or with the default seed 1 for `NewTape()` and for a zero `Tape`. Every draw SHALL come from that one stream in order, so masks and initial weights are the values an eagerly seeded `math/rand` source gives.
+
+#### Scenario: A tape that never draws seeds nothing
+- **WHEN** `NewTape(42)` returns
+- **THEN** the tape SHALL hold no generator until `Dropout` or a random initialiser draws from it
+
+#### Scenario: Draws follow the seed's stream
+- **WHEN** two consecutive `Dropout` calls run on a tape made by `NewTape()`, `NewTape(0)`, `NewTape(7)`, `NewTape(-3)` or a zero `Tape`
+- **THEN** each kept-or-dropped decision SHALL equal the next value of `rand.New(rand.NewSource(seed))` compared with the probability, with seed 1 for the default and the zero tape
+
+### Requirement: The fused cross-entropy gradient survives a large margin
+
+The host `SoftmaxCrossEntropy` backward SHALL give the label's gradient as the negated sum of the other classes' probabilities rather than as the label's probability minus one, so that it is nonzero whenever the other classes' gradients are and each row sums to zero within float32 rounding.
+
+#### Scenario: Logits far apart
+
+- **WHEN** a row of logits `[m, 0]` with label 0 is differentiated for m of 20, 30, 40 and 60
+- **THEN** the label's gradient equals -e^-m/(1+e^-m) to within 1e-6 relative, and is not 0
+
+### Requirement: The Softmax backward keeps the peak's gradient
+
+The `Softmax` backward SHALL compute the gradient with the class of largest probability as pivot, so that the gradient of that probability is nonzero whenever the other classes' gradients are and the gradients of a row sum to zero within float32 rounding.
+
+#### Scenario: Logits far apart
+
+- **WHEN** a softmax of logits `[m, 0]` is differentiated with upstream `[1, 0]` for m of 10, 20, 30 and 40
+- **THEN** the first gradient equals e^-m/(1+e^-m)^2 to within 1e-6 relative, and is not 0
+

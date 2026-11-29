@@ -2,21 +2,16 @@
 
 This file is the primary guidance for AI coding agents working in this repository. `CLAUDE.md` re-exports it via `@AGENTS.md`.
 
-## What This Repo Is
-
-**Insyra** (`github.com/HazelnutParadise/insyra`) is a Go data analysis library (v0.3.x, "Huashan") providing:
-- `DataList` and `DataTable` as the core data structures
-- **CCL** (Column Calculation Language) — a domain-specific expression language for column transforms
-- A CLI/REPL (`insyra` binary) built with Cobra
-- Sub-packages for stats, plotting, LP, Python interop, parallel processing, file I/O, etc.
-
 ## Required artifacts
 
 Each entry says *when* reading it stops being optional. That trigger is the part that only exists here — the files describe their own contents.
 
-- [`ENG.md`](ENG.md) — the project's standing technical decisions: architecture, test seams, the precision contract, the measured thresholds, the assumptions everything rests on. **Read it before changing architecture, choosing a test seam, deciding what precision something runs at, or writing a migration.** Do not re-derive any of it from scratch; if a decision there is wrong, change it there.
-- [`delivery-status.md`](delivery-status.md) — where the project currently stands: phase, blockers, next output, next ticket. **Read it first on arrival.** It is deltas only, not a roadmap or a changelog.
-- [`openspec/changes/`](openspec/changes/) — the tickets. **Pick up anything whose blockers are all done**; the milestone order in `delivery-status.md` carries the blocking edges, because OpenSpec has none between changes. Completed changes live in `archive/`.
+- [`engineering/README.md`](/engineering/README.md) — the index of the engineering documents. **Read it first on arrival.**
+- [`engineering/architecture.md`](/engineering/architecture.md) — how the system is built: components, test seams, the precision contract, the device rules, the measured thresholds, the assumptions everything rests on. **Read it before changing architecture, choosing a test seam, deciding what precision something runs at, or writing a migration.** Do not re-derive any of it from scratch; if something there is wrong, change it there.
+- [`engineering/decisions/`](/engineering/decisions/) — one record per hard-to-reverse choice, with the options rejected. **Read the relevant record before proposing to change such a choice**, and say in the proposal which of its conditions no longer holds. A record is not edited after it is accepted: a later decision gets a new record, and the old one's status becomes `superseded by NNNN`.
+- [`openspec/specs/`](/openspec/specs/) — what each capability does and how to tell it is done. **Read the spec of a capability before changing it.**
+- [`openspec/changes/`](/openspec/changes/) — the tickets, one verifiable result per change. **Pick up any change whose `proposal.md` names no blocker that is still open**; OpenSpec has no dependency between changes, so each proposal says what it waits for. Completed changes live in `archive/`.
+- [`engineering/handoff.md`](/engineering/handoff.md) — unfinished work that no change covers. It exists only while there is some. **Read it on arrival, and write it when such work stops unfinished.** Delete a section when its work is done.
 
 ## Change Workflow — OpenSpec (required)
 
@@ -57,32 +52,34 @@ so this policy applies to every agent tool that reads either file.
 Applies to every accel-related task. It extends the OpenSpec workflow above; it does not replace it.
 
 ### Required Entry Sequence
-- Read `delivery-status.md` before doing any accel-related work.
-- Use `delivery-status.md` as the source of truth for current phase, blockers, next verifiable output, and next OpenSpec change.
+- Before doing any accel-related work, read the open changes under `openspec/changes/` and `engineering/handoff.md` when it exists. Together they say what is in progress, what each piece waits for, and what to measure next.
+- Read the decision records under `engineering/decisions/` that cover the area before proposing to change it.
 - Read the named OpenSpec change before proposing implementation or writing code.
 
 ### Required Artifacts
-- `delivery-status.md` is the shared progress and handoff surface.
-- `openspec/changes/` holds the executable units of work.
+- An open OpenSpec change holds the state, blockers and next verifiable output of its own work, in its `proposal.md` and `tasks.md`.
+- `engineering/handoff.md` holds them for unfinished work that no change covers.
+- `engineering/decisions/` holds every decision that outlives the change that made it.
 
 ### Planning Discipline
 - The accel phase may not use umbrella proposals. One change must produce one verifiable result.
 - Do not start implementation for uncovered accel scope. Missing proposal coverage means the work is out of bounds.
 - Full GPU string kernels are not a deferred track any more; the change that deferred them was withdrawn on 2026-08-01. A string kernel produces new values, which the result-shape rule below places behind an explicit opt-in rather than in a later phase. Do not reintroduce the deferral.
-- Preserve the fixed architecture defaults unless a new decision is logged in `delivery-status.md`:
+- Preserve the fixed architecture defaults unless a new decision record under `engineering/decisions/` changes them:
   - optional `insyra/accel` package family
   - `CUDA + Metal + WebGPU native`
   - heterogeneous multi-GPU only for shardable columnar operations in v1
   - observable CPU fallback by default, strict GPU-only as opt-in
 
 ### Update Discipline
-- Update `delivery-status.md` after every milestone, blocker, or handoff.
-- Change the named next OpenSpec change when the recommended pickup point changes.
+- After every milestone, blocker, or handoff, update the open change it belongs to, or `engineering/handoff.md` when no change covers it.
+- When the order between changes moves, update what each affected `proposal.md` says it waits for.
+- Write a decision that holds beyond one change as a new record under `engineering/decisions/`.
 - Update this contract only when operating rules change.
 
 ### Accel OpenSpec Rules
 - Every active accel stage item must map to one OpenSpec change.
-- Every OpenSpec change must map to one milestone and one verifiable output.
+- Every OpenSpec change must map to one milestone, named in its `proposal.md`, and one verifiable output.
 - Validate changed proposals with `openspec validate <change-id> --strict` before handoff.
 - Do not merge unrelated capability slices into one change.
 
@@ -94,7 +91,7 @@ Every accel handoff must include:
 - next OpenSpec change
 - decision delta since previous handoff
 - source links for critical context
-- whether `delivery-status.md` changed
+- which engineering documents changed: the change itself, `engineering/handoff.md`, a decision record, `engineering/architecture.md`
 - whether `AGENTS.md` changed
 
 ### How the CPU and the GPU Divide the Work
@@ -119,7 +116,7 @@ Implementing a selection-shaped operation:
 Two rules follow and are not negotiable:
 
 - **A missing or broken device is a performance event, never a correctness one.** The verification half is a complete implementation, so no device means every row takes the full CPU path — the code that already runs for the untrustworthy rows. Every operation returns its answer whether or not a device ran; `Accelerated` and `FallbackReason` report where the work happened, not whether it worked. The exceptions are a request the caller's own terms made ineligible, and strict GPU mode, which exists to fail.
-- **Do not write a kernel for an operation measurement says the device loses.** Memory-bound work — column sums, means, simple scans — stays on the CPU permanently. Measure before proposing a kernel, and record the number in `delivery-status.md`.
+- **Do not write a kernel for an operation measurement says the device loses.** Memory-bound work — column sums, means, simple scans — stays on the CPU permanently. Measure before proposing a kernel, and record the number in the change that proposes it, or in a decision record when the measurement decides a choice.
 
 ### Implementation Constraints
 - Do not silently reinterpret existing `DataList.Map(func...)` or `DataTable.Map(func...)` as GPU kernels.
@@ -162,65 +159,10 @@ Dependencies move on their own schedule; ours is the release. **Before `dev` is 
 - **Never move a module into a vulnerable range.** Stop at the newest version outside every range.
 - **Never let a bump raise the `go` directive.** The minimum-Go promise to downstream users is a separate, explicit decision. Stop at the newest version that keeps the current directive.
 - **A bump that changes what insyra returns is not part of the refresh.** If updating a module changes a result or an output insyra produces, stop at the newest version that changes nothing and record the difference. The update then lands as its own change, with its changelog entry, so the behaviour change is reviewed and announced rather than carried in with a version bump.
+- Move `GO_IMAGE` in [.github/workflows/container.yml](.github/workflows/container.yml) to the digest of the newest `golang:<version>-trixie` whose Go is at least the `go` directive; the release's container build fails otherwise.
 - Anything held back — its newest version needs a newer Go, is inside an advisory, breaks the build or a tool CI depends on, or changes what insyra returns — goes into the Follow-ups below with the reason, the way `chromedp` is.
 
 Why this is a rule and not a habit: dependencies only moved when Dependabot filed an alert, which means the graph only moved once something was already broken, and the fix was taken under time pressure. Dependabot also reads the default branch, so an alert raised against a released version stays open until the next merge to `main` no matter how quickly it is fixed on `dev`.
-
-## Architecture
-
-### Core Package (`github.com/HazelnutParadise/insyra`)
-
-The root package defines everything central:
-- [interfaces.go](interfaces.go) — `IDataList` and `IDataTable` interfaces (authoritative API surface)
-- [datalist.go](datalist.go) / [datatable.go](datatable.go) — concrete implementations
-- [ccl.go](ccl.go) — wires the CCL engine into `DataTable.AddColUsingCCL` etc.
-- [config.go](config.go) — global `Config` singleton (log level, colored output, thread safety, panic behavior)
-- [atomic.go](atomic.go) — actor-model serialization for thread-safe operations on DataList/DataTable
-- [logger.go](logger.go) — structured logging used throughout
-
-### Sub-packages
-
-| Package | Purpose |
-|---|---|
-| `isr/` | Syntax-sugar wrappers — **for convenient code; the root package for performance** |
-| `stats/` | Statistical tests (t-test, ANOVA, chi-square, PCA, regression, …) |
-| `plot/` | Interactive charts via go-echarts |
-| `gplot/` | Static publication charts via gonum/plot |
-| `csvxl/` | CSV and Excel I/O |
-| `parquet/` | Parquet file I/O via Apache Arrow |
-| `datafetch/` | HTTP data fetching helpers |
-| `parallel/` | Parallel map/reduce over DataList/DataTable |
-| `lp/` / `lpgen/` | Linear programming |
-| `mkt/` | Market data helpers |
-| `quant/` | Strategy and portfolio evaluation: performance and risk metrics, CAPM, options, bootstrap, walk-forward, event studies |
-| `quant/ta/` | Technical-analysis tools (indicators, turning points, regimes) to test, not to trust |
-| `py/` | Python interop (runs Python via embedded env) |
-| `pd/` | Pandas-like wrappers built on `py/` |
-| `engine/` | Re-exported stable internals (BiIndex, Ring, AtomicDo, CCL compiler, sort utils) |
-| `allpkgs/` | Blank-import of all packages for `go get` convenience |
-
-### CLI (`cli/`)
-
-Built with Cobra. Entry point: [cmd/insyra/main.go](cmd/insyra/main.go) → `cli.Execute()`.
-- `cli/commands/` — individual subcommand implementations
-- `cli/repl/` — interactive REPL and DSL session (`engine/dsl` exposes `DSLSession` for programmatic use)
-- `cli/env/` — named environment management (variable persistence between sessions)
-- `cli/style/` — terminal styling
-
-### Internal packages (`internal/`)
-
-Not exported to consumers. Key ones:
-- `internal/ccl/` — CCL lexer, parser, AST, evaluator; `MapContext` for testing CCL without a DataTable
-- `internal/core/` — `BiIndex` (bidirectional id↔name index), `Ring` (circular buffer)
-- `internal/algorithms/` — parallel stable sort, `CompareAny` for mixed-type ordering
-
-### CCL (Column Calculation Language)
-
-CCL has two modes used by different DataTable methods:
-- **Expression mode** (`AddColUsingCCL`, `EditColByIndexUsingCCL`, `EditColByNameUsingCCL`) — pure expressions only, no assignment
-- **Statement mode** (`ExecuteCCL`) — supports assignment syntax and `NEW()` for creating columns
-
-Column references use Excel-style indices (`A`, `B`, … `AA`, `AB`, …) or named references `['ColName']`.
 
 ## Key Conventions
 
@@ -240,6 +182,8 @@ Column references use Excel-style indices (`A`, `B`, … `AA`, `AB`, …) or nam
 - Use the `isr` package for convenient syntax and the root `insyra` package where performance matters: some `isr` constructors convert or copy their input (building a table from lists measured about 9x slower than `insyra.NewDataTable`), while methods called through the wrapper cost almost nothing extra.
 - **One JSON library: `github.com/goccy/go-json`.** Every non-test file reads and writes JSON through it, imported as `json "github.com/goccy/go-json"`; `golangci-lint` (depguard) fails on `encoding/json` or another JSON library outside tests. Tests may import `encoding/json`, and should where it is the independent reference insyra's output is checked against. The library is chosen for speed and must behave like `encoding/json`, which the `json-codec-conformance` spec pins.
   - **When a faster library turns up, switch everything to it.** Measure it against the current one with `go test -run '^$' -bench BenchmarkJSONPaths -count 5 .` (best run of each). If it is faster and passes every `json-codec-conformance` test without settings that depart from `encoding/json` (unsorted map keys, no HTML escaping and the like), move every non-test file to it in one change, name it here and in `.golangci.yml`, and record both libraries' results in that change.
+- **A fix is not verified until the test covering it has been shown to fail without it**, and a claim about code is not established until the code has been read. A handoff summary is not a source: a false premise taken from one once reached three commit messages and a review brief.
+- **Do not ship a control that provably cannot change the answer.** Measure an option's effect before adding it; a positive-class option for `ROCAUCMetric` was withdrawn because naming the other class swaps the label and the score column, and the two cancel exactly.
 
 ## Docs, Changelog & Skills Must Stay in Sync
 
@@ -262,9 +206,11 @@ Docs and the changelog are part of a change, not a follow-up. A feature is not d
 - Mark breaking changes the way past release notes do.
 - Skip the entry when nothing user-visible changed: internal refactors, tests, formatting, assets, dependency bumps with no behavioral effect, and OpenSpec bookkeeping.
 - At release time, rename `## Unreleased` to the version number in both files and open a fresh empty `## Unreleased` above it.
+- Before that rename, run `git diff v<previous> -- CHANGELOG.md CHANGELOG_TW.md` and check that only `## Unreleased` changed. A merge between the release lines can put new entries under an already released version, where nobody reads them as new.
 - Also at release time, bump `Version` in [version.go](version.go) in the same change — the startup banner and the CLI `version` command read it, and it does not follow the changelog on its own (v0.3.1 nearly shipped with the banner still saying v0.3.0; it was caught at the PR, not by any check).
 - Archive every OpenSpec change whose work is in the release on `dev` before the release branch is cut. `openspec/changes/` on the release branch holds only work that is not in it.
 - Release only when every CI check is green, on the release PR and on the `main` merge commit it produces. A red check blocks the release until it is fixed or excluded by its own change, including one that fails on every branch.
+- Publishing the release builds its container image (`Docs/container.md`). Confirm the `Container image` workflow passed and `ghcr.io/hazelnutparadise/insyra` is public; a package's first push is private until changed in the organisation's package settings.
 - A release is always named with both the series name and the version number — "Huashan v0.3.1", never a bare "v0.3.1" — in the GitHub Release title and anywhere else the release is announced. The series name comes from `VersionName` in [version.go](version.go) and changes only when a new series starts.
 
 Keep the English ([README.md](README.md), [CHANGELOG.md](CHANGELOG.md), `Docs/`) and Traditional-Chinese ([README_TW.md](README_TW.md), [CHANGELOG_TW.md](CHANGELOG_TW.md)) docs in lockstep — never update one side without the other.
@@ -276,21 +222,110 @@ Keep the English ([README.md](README.md), [CHANGELOG.md](CHANGELOG.md), `Docs/`)
 
 A skill is installed into an agent's environment and outlives the version it came from, so it teaches what does not change between releases: when to reach for Insyra, how to think about it, the conventions that hold across it, how to verify a result, and how to find the exact API for the version in use (the module's own `Docs/`, `go doc`, `insyra help`). It does not list functions or commands, and it has no reference files that repeat `Docs/`. A detail a skill used to carry lives in `Docs/`; before removing anything from a skill, make sure `Docs/` holds it (`agent-skills` spec).
 
+## Working across `dev` and `0.4`
+
+How changes move between the two release lines, through CI, review and OpenSpec.
+
+- **The Codex PR reviewer does not always start by itself.** Comment `@codex review` once per head commit, and gate a merge on its summary comment showing the review completed with no unresolved findings for the current head SHA, not on older inline comments, which stay listed after a fix.
+- **On `dev`, an exported function that must report more keeps its contract and gains a sibling.** Making an existing function return an error where it used to succeed is a breaking change: `cli/env.Manager.SaveVariables` returns the variables it left out, while `SaveState` still fails only when the file was not written.
+- **A single `dev` fix needed on `0.4` goes over with `git cherry-pick -x`, not a full `dev` merge.** Run `git merge-tree --write-tree --name-only origin/0.4 origin/dev` before and after, and put any 0.4-only follow-up on `dev` as well, so the next `dev`→`0.4` merge does not conflict.
+- **Merge `dev` into `0.4` with `-s ours`, then replay the dev-only commits one by one with `git cherry-pick -x`**, adapting each to 0.4's rules (`Name(...)` selectors, sticky `Err()`, never panic, refuse unknown encodings) and keeping archived OpenSpec directories as 0.4 has them. A plain merge brings 0.3.x compatibility code back through clean auto-merges.
+- **`Closes #n` in a commit on `dev` or `0.4` does not close the issue**, because the default branch is `main`; close it with `gh issue close` after pushing.
+- **`main` is guarded by the repository ruleset "Protect main"**: no deletion or force push, a PR with 0 approvals, and nine required checks (Tests on ubuntu, macOS and windows, GolangCI-Lint, OpenSpec strict validation, Vulnerability Scan, Cross-language and round-trip verification, Slow KNN parity gate, Slow clustering parity gate). A CI job added or renamed that must gate a release goes into the ruleset's required checks in the same change; when writing the ruleset through the API, set `require_extra_approval_for_unattributed_changes` to false explicitly, because it defaults to true and can block a sole maintainer.
+- **A 0.4 fix ported to `dev`, even unchanged, gets an adversarial review with probes run against `dev`**: such reviews have found defects inside the 0.4 fixes themselves.
+- After `openspec archive`, stage `openspec/changes/<id>`, `openspec/changes/archive` and `openspec/specs/<cap>` by name: `git add -A openspec/changes` also stages every other change in progress.
+- Before deleting a branch, confirm it is merged: it is an ancestor of `origin/main`, `origin/dev` or `origin/0.4`, or a merged PR's `headRefOid` equals its tip (squash merges); list the verified names first and pass them literally.
+- A change that lands on both lines is archived on each line, and the Purpose archiving leaves as `TBD` is rewritten on each.
+- **A fixed Codex review finding stays unresolved until its thread is resolved**: reply on the thread, resolve it with the GraphQL `resolveReviewThread` mutation (`gh api graphql`), then check that every `reviewThreads` entry is `isResolved` and that the Codex review state's commit SHA equals the head. Give each finding a regression test that fails without the fix.
+- After resolving a conflict between two Follow-ups added at the top of the list, check that every `###` entry still ends with its `- **Status**:` line: the shared trailing Status line sits outside the conflict hunk, so keeping both sides leaves the first entry without one.
+- To wait for CI on a push, poll `gh run list --limit 30 --json headSha,name,status,conclusion` and filter on the head SHA: `--branch` and `--commit` have returned only older runs, so a poll on them never ends.
+- Before listing a capability under New Capabilities in a proposal, check whether `openspec/specs/<name>/` exists; if it does, write `MODIFIED` requirements, because `openspec archive` silently appends `ADDED` ones to the existing spec and can leave it contradicting itself.
+- For work that reads another line's files over hours (a port between `dev` and `0.4`), pin the source to a commit SHA rather than `origin/<branch>:path`; other sessions push to both lines meanwhile, and a moving ref silently returns newer content.
+- After rebasing onto a branch others moved, find your own commit with `git log --format="%H %s"` filtered by your change id or subject, never by `HEAD~N`, before citing its SHA in an issue or commit message.
+- When a PR conflicts in `CHANGELOG.md`/`CHANGELOG_TW.md` after a sibling PR merged, put both sides' entries under the package heading that already exists in `## Unreleased`, never a second heading of the same name (`TestChangelogUnreleasedLayout` fails on one), and expect CI to rerun. A `dev` to `0.4` cherry-pick touching `NewTape` conflicts in `nn/autodiff.go` because `0.4`'s records an error for more than one seed; keep that.
+- The README H1 tagline is the series slogan (`# Insyra - <slogan>` in `README.md` and `README_TW.md`), and the READMEs never name the series; a new series changes `VersionName` in `version.go` and both taglines.
+- When a cherry-pick of a README section move between `dev` and `0.4` conflicts, take the target line's `README.md`/`README_TW.md` and redo the move with a line-based script that asserts the multiset of lines is unchanged, rather than hand-merging hunks: the two lines word some sections differently.
+- A `0.4` change that only implements what the v0.3 documentation already described is ported to `dev` directly, even when it changes a v0.3.2 result: the documented behaviour is the contract, and the old result was the defect.
+- Design a new public API or name with concrete call examples, show them to the owner and get approval before implementing it; abstract lists and signature dumps are not a design. A technical choice cites literature or an industry convention, and a choice with neither is not made.
+- To find CI runs for a commit, list `gh api "repos/HazelnutParadise/insyra/actions/runs?per_page=40"` and match the `head_sha` prefix; never take an empty `head_sha`-filtered result as 'no runs', since the filter can return nothing for many minutes after the runs finished.
+- Run the OpenSpec CLI as `npx --yes @fission-ai/openspec@1.14.1`, the version the OpenSpec strict validation job pins; the npm package named `openspec` is an unrelated one.
+- A `MODIFIED` requirement in a spec delta keeps every scenario name the main spec has, with new content where needed; `openspec validate --strict` refuses one that drops a scenario. To drop one, use `REMOVED` plus `ADDED`, or `RENAMED` FROM/TO followed by `MODIFIED` under the new name.
+- GitHub auto-merge is off for this repository: merge a PR by hand with `gh pr merge --merge` once its checks pass, and never squash or rebase a `dev` to `0.4` merge PR, whose history must survive.
+- Before handing back a port between `dev` and `0.4`, probe the behaviour the ported code changes against the base branch (nil versus receiver, copy versus alias, where a sheet lands, locking), not only the test suite; green build, test, race and lint runs still let breaking changes through.
+- Before reviewing or merging a fix or performance PR, run `gh pr list --state open` and compare file lists for another PR on the same files; keep one and close the other.
+- When the `macOS-latest` leg of the Test workflow fails after about 15 minutes with no log, read `gh api repos/HazelnutParadise/insyra/check-runs/<job id>/annotations`; "The job was not acquired by Runner of type hosted" means GitHub never got a runner, not a code failure, so rerun with `gh run rerun <run> --failed`.
+
+## Known pitfalls
+
+Code traps that have already cost a fix once. Each line is the condition, then what to do.
+
+- **`ReadSQL` puts raw `[]byte` cells in a table.** `convertSQLValue` keeps every binary column (`isBinaryColumn`: BLOB, BYTEA, BINARY, VARBINARY and the MySQL BLOB sizes) as `[]byte`, so a change to how cells are compared, hashed or displayed must handle uncomparable cells that arrive through an ordinary read, not only through `Append`.
+- A package page's H1 is `# [ pkg ] Package`: `tools/gendocs` (`titleFromFile`) copies the first `#` heading verbatim into the generated sidebar.
+- A module that is required but never imported is neither compiled nor does its `go` directive constrain the build; when weighing such a dependency, count its graph visibility (`go list -m all`, Dependabot, dependency review) and CI upkeep, not binary size or minimum Go.
+- To list every caller of a method before deprecating it when another type shares its name, rename it temporarily and compile each package with `go test -c -gcflags=-e -o /dev/null ./pkg/`, then restore it with `git checkout`: `go vet` stops at 10 errors per package.
+- A test of a deprecated name goes in the package's internal test package, as `datafetch/deprecated_names_test.go` (`package datafetch`) does: staticcheck SA1019 reports a deprecated insyra name only when it is used from another package.
+- **A coverage change for a package with no tests is planned with a fix change beside it**: so far every package at 0% coverage held a real defect that its first test found.
+- A test that pins exported return types names them as struct fields filled from the constructors, not `var _ func(...) *T = Ctor` (staticcheck QF1011) or `[]*T{&T{}}` (gofmt's simplify); check with `gofmt -s -l`.
+- **A builder that adds columns from a map iterates its keys in sorted order**: Go's map order changes between runs, and so would the column order.
+- **CCL's `date - date` produces `time.Duration` cells**, so anything that serialises or type-switches cells handles `time.Duration` as well as `time.Time`.
+- A test that re-runs the test binary as a child passes it `-test.gocoverdir` and `GOCOVERDIR` when `testing.CoverMode() != ""`, and neither otherwise: under `go test -coverprofile`, which the macOS CI leg runs, a child whose TMPDIR is missing dies with `error setting GOCOVERDIR`, and a binary built without coverage refuses the flag.
+- After methods in a file are rewritten in place, diff the file's exported functions before and after (`grep '^func' <file> | sort` against the same from `git show HEAD:<file>`): a per-method review does not notice a deleted method that sat between rewritten ones.
+- `tools/gendocs` rewrites `<dir>/index.html`, `_navbar.md`, `docs.css` and `logo.webp` in place besides the sidebar; to see its effect, run it on a copy of `Docs/` in a scratch directory, not on `./Docs`.
+- When a Go doc comment shows text with two single quotes in a row (CCL's `'it''s'` escape), put it in an indented preformatted block, as `internal/ccl/ccl_tokenizer.go` does; `gofmt` rewrites `''` in ordinary comment text into a typographic right double quote.
+- Before converting a `float64` to `int`, `int64` or `time.Duration`, check it is in range with the upper bound written as `< 2^63` (not `<= float64(math.MaxInt64)`, which rounds up to 2^63): Go leaves an out-of-range conversion undefined, amd64 gives `MinInt64` and arm64 saturates, so the result differs by platform. Test such code on amd64 as well as arm64.
+- `local/` is gitignored but inside the module, so `go build ./...` and `go vet ./...` compile any `.go` file left there; delete probe programs in `local/` before changing an exported signature, or every later build fails on them.
+- To read or copy an `IDataList` you were handed, use the `*DataList` its `AtomicDo` hands over, or `AppendDataList`; never rebuild it with `NewDataList(dl.Data()...)`, because the constructor flattens every slice cell into several values.
+- In a test, put `return` after `t.Fatal`/`t.Fatalf` in an `if err == nil` branch when the next line calls a method on `err` (such as `Err()` or `PopErr()`'s `*ErrorInfo`): `ErrorInfo.Error` has a value receiver, so the call dereferences the pointer and CI's staticcheck SA5011 reports it.
+- `ToSQL` with `Replace` keeps DROP and CREATE in one transaction on SQLite and PostgreSQL and uses a staging table with `RENAME TABLE` only on MySQL; do not move SQLite to a rename swap, because SQLite rewrites dependent views to follow `ALTER TABLE ... RENAME TO`.
+- A SQLite test that uses more than one pooled connection opens a file database with `?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)` (`newFileSQLite` on `0.4`), never `:memory:`, which is a separate database per connection; without the busy timeout a statement after a cancelled transaction fails with `SQLITE_BUSY`.
+- Never derive a random seed from floating-point results (a hash of loadings, a sum): they differ in the last bits between amd64 and arm64, so each platform draws unrelated values; use a fixed or caller-given seed.
+- A test that reads a text file from the repository (a changelog, a doc, a spec) normalises `\r\n` to `\n` before comparing lines: the Windows leg of the Test workflow checks files out with CRLF endings, and an exact line match such as `line == "## Unreleased"` then never matches.
+
 ## Follow-ups
 
 Out-of-scope issues discovered during development, waiting for a decision. Delete an entry once it is resolved.
+
+### [2026-11-29] — the rebalancing constraints reach neither MaximumSharpe nor the CLI
+- **Where**: `quant/portfolio_rebalance.go` `resolveRebalance`; `cli/commands/quant.go`, the `quant portfolio` command
+- **What**: #708 added costs, turnover, net, gross, long and short exposure and linear equalities to `OptimizePortfolio`. `MaximumSharpe` refuses them with an error, and the CLI command sets none of them. Linear inequalities other than those caps (a sector cap) are not expressible either.
+- **Suggestion**: `MaximumSharpe` under linear constraints is the homogenised problem of Cornuéjols and Tütüncü (*Optimization Methods in Finance*), which the interior-point solver can take; it is undefined at `NetExposure` 0, so refuse that case. The CLI needs flags for each field. An `Inequalities` field (A w ≤ b) would be additive.
+- **Status**: pending
+
+### [2026-11-29] — the container's GPU passthrough is not checked on a GPU host
+- **Where**: `Dockerfile`, `Docs/container.md`
+- **What**: `release-container-image` was archived for 0.3.6 with this check still open. The image installs the Vulkan loader and Mesa drivers and `Docs/container.md` describes `--gpus all` for NVIDIA and `--device /dev/dri` for AMD and Intel, but no Linux host with a GPU has run the image, so whether `accel` sees the card inside it is not measured. Without a GPU the CLI runs on the CPU, as documented.
+- **Suggestion**: on a Linux host with an NVIDIA card, run `docker run --rm --gpus all ghcr.io/hazelnutparadise/insyra:0.3.6` with a command that prints `accel.devices`, and the same with `--device /dev/dri` on an AMD or Intel card; correct `Docs/container.md` with what is seen.
+- **Status**: pending
+
+### [2026-11-29] — the gogpu modules held at the versions the GPU suites were run on
+- **Where**: `go.mod`, `github.com/gogpu/wgpu` v0.34.5, `github.com/gogpu/naga` v0.20.4, `github.com/gogpu/gputypes` v0.8.0, `github.com/gogpu/gpucontext` v0.31.3, `github.com/go-webgpu/goffi` v0.6.7 and `github.com/go-webgpu/webgpu` v0.5.5, reached through `accel`
+- **What**: the dependency refresh for 0.3.6 left them where they were. `gogpu/wgpu` v0.35 no longer has the package `hal/allbackends` that `accel/internal/wgpu` imports, so `go get -u ./...` fails, and v0.34.15, the newest v0.34, requires `naga` v0.21.12. Every device result is asserted bit for bit against the host on the M3 and the GT 1030, and the Vulkan fixes of 0.3.6 depend on `naga` v0.20.4, so a newer compiler or backend has to pass those suites on both machines before it ships. None of the six modules has a GitHub advisory.
+- **Suggestion**: take `wgpu` v0.34.15 with `naga` v0.21.12 first, run `INSYRA_ACCEL_GPU_TESTS=1 go test ./accel/... ./nn/...` on the M3 and on the GT 1030, then port `accel/internal/wgpu` to v0.35 as its own change.
+- **Status**: pending
+
+### [2026-11-28] — `gorilla/websocket` pinned to an untagged commit for an advisory
+- **Where**: `go.mod`, `github.com/gorilla/websocket`, reached through `datafetch`
+- **What**: v1.5.3, the newest tag, is inside GO-2026-6278; the fix is only in commit `d67f41855da4` (2024-07-01), so `go.mod` names `v1.5.4-0.20240701034025-d67f41855da4`. The same refresh took `gobwas/ws` to v1.5.0 (GO-2026-6940). The Vulnerability Scan job went red on every branch on 2026-11-27; with these, govulncheck reports no affected module, and `go.mod`'s `go` directive is unchanged.
+- **Suggestion**: move to the next tagged release of `gorilla/websocket` as soon as one exists and drop this entry.
+- **Status**: pending (a pseudo-version is a decision for the owner: it trades a tagged release for a fix)
+
+### [2026-11-07] — the cross-entropy kernels still run each array in one launch
+- **Where**: `accel/internal/wgpu/softmax_ce.go`, `accel/internal/wgpu/soft_ce.go`
+- **What**: Windows resets a GPU whose dispatch runs about two seconds. `accel-split-elementwise-launches` split the elementwise resident kernels in `resident_kernels.go` into bounded launches after a GT 1030 lost the device on a 16.8-million-element `tanh`, but the cross-entropy kernels were left whole: their per-element kernels (`rounded-ce-exp`, `rounded-soft-u`, the distillation ones) run the fixed-point exp or log over `rows × classes` in one launch, and their per-row kernels loop over every class in one invocation. On the M3 the fixed-point `exp` takes 1.40 s for 2^24 elements, so a batch of 1,024 rows over a 16,000-class vocabulary is already near the limit on a card a few times slower. Not measured on a large vocabulary.
+- **Suggestion**: give the per-element ones a `base` word and launch them through `runElementwise` with `fixedLaunchSpan`; split the per-row ones by rows with a span chosen from rows × classes. Measure on the GT 1030 with a large vocabulary first.
+- **Status**: pending
+
+### [2026-10-31] — resident writes are settled by hand until gogpu/wgpu#371 is fixed
+- **Where**: `accel/internal/wgpu/resident.go` `settleWriteLocked`, and its callers in `custom.go`, `matmul.go` and `resident.go`
+- **What**: gogpu stages `Queue.WriteBuffer` into a copy ahead of the next submission and emits a barrier after it only for vertex, index, uniform or indirect buffers, so on Vulkan a write to a storage buffer and the kernel or readback after it are unordered (measured on a GT 1030: `Zero()` followed by a readback returned the old words in 3 of 20 runs). `settleWriteLocked` completes the write before anything else uses the buffer. Upstream this is gogpu/wgpu#371, still open on 2026-10-31.
+- **Suggestion**: when #371 is fixed in a gogpu/wgpu release, take it, drop `settleWriteLocked`, and rerun the GPU suites on the GT 1030 and the M3.
+- **Status**: pending (waits on upstream)
 
 ### [2026-10-21] — device tensors live on one card per process
 - **Where**: `accel/internal/wgpu/wgpu.go` `open`, `accel/resident.go` `ResidentDevice`, `nn/device_tensor.go` `To`
 - **What**: the WebGPU backend opens the adapter WebGPU names as its default and has no way to be told which one. `accel.DefaultDevice` returns the first device of the session's list, which on a host with several cards may not be that adapter, and `Tensor.To(device)` uses the `Device` only as a label. Operands on different devices are refused, so nothing runs wrongly, but a program cannot choose a card. `Config.Devices`, `PreferredDevices` and `INSYRA_ACCEL_DEVICES` narrow what is discovered, not where tensors are placed. Only a single-card host has been available to test.
 - **Suggestion**: one WebGPU handle per adapter, buffers and queues per handle, `To(cards[i])` choosing the card, and a gated multi-card test on a host that has two. Data-parallel training across cards (gradient synchronisation) is a separate, larger change.
 - **Status**: pending
-
-### [2026-10-20] — `excelize` pinned to an untagged commit for two advisories
-- **Where**: `go.mod`, `github.com/xuri/excelize/v2`, reached through `ReadExcel`, `ReadExcelSheet`, `DataTable.WriteExcel` and `csvxl.AppendCsvToExcel`
-- **What**: v2.11.0, the newest tag, is inside GO-2026-6689 (a panic and memory exhaustion from an unbounded CFB stream allocation) and GO-2026-6688 (mutually referencing array formulas recurse until the stack overflows); govulncheck traces both to these four functions, and the Vulnerability Scan job went red on every branch. The fixes are on the module's `master` and in no tag, so `go.mod` names the commit `v2.11.1-0.20261020033641-611b222fd8f7`. `govulncheck ./...` reports 0 affected vulnerabilities with it, `go.mod`'s `go` directive is unchanged, and the root and `csvxl` tests pass.
-- **Suggestion**: move to the next tagged release (v2.11.1 or later) as soon as it exists and drop this entry. Until then the dependency refresh before a release must not step back to v2.11.0.
-- **Status**: pending (a pseudo-version is a decision for the owner: it trades a tagged release for a fix)
 
 ### [2026-10-17] — remove `py.RunCodeWithTimeout` in 0.4
 - **Where**: `py/py.go`
@@ -300,7 +335,7 @@ Out-of-scope issues discovered during development, waiting for a decision. Delet
 
 ### [2026-10-10] — `chromedp` held at v0.16.0
 - **Where**: `go.mod`, `github.com/chromedp/chromedp` and the `cdproto` it requires, reached through `github.com/go-echarts/snapshot-chromedp` v0.0.5, which `plot.SavePNG` uses
-- **What**: v0.16.0 is the newest `chromedp` insyra can take. v0.17.0 through v0.19.1 declare `go 1.27`. v0.20.0 and v0.20.1 declare `go 1.25` but change `chromedp.Run`, `FullScreenshot` and the query options to a generic API, so `snapshot-chromedp` v0.0.5, its newest release, no longer compiles (`too many arguments in call to chromedp.Run`, `undefined: chromedp.ByQuery`). Measured on 2026-10-10: a bar chart saved through `plot.SavePNG` with `chromedp` v0.12.1 and with v0.16.0 produced byte-identical PNGs.
+- **What**: v0.16.0 is the newest `chromedp` insyra can take. v0.17.0 through v0.19.1 declare `go 1.27`. v0.20.0 and v0.20.1 declare `go 1.25` but change `chromedp.Run`, `FullScreenshot` and the query options to a generic API, so `snapshot-chromedp` v0.0.5, its newest release, no longer compiles (`too many arguments in call to chromedp.Run`, `undefined: chromedp.ByQuery`). Measured on 2026-10-10: a bar chart saved through `plot.SavePNG` with `chromedp` v0.12.1 and with v0.16.0 produced byte-identical PNGs. Checked again on 2026-11-29 for the 0.3.6 refresh: `chromedp` v0.24.0 still does not compile with `snapshot-chromedp` v0.0.5, still its newest release.
 - **Suggestion**: take `chromedp` v0.20 or later once `snapshot-chromedp` releases a version that compiles against it, and compare `plot.SavePNG` output before and after, as above.
 - **Status**: pending
 
@@ -312,7 +347,7 @@ Out-of-scope issues discovered during development, waiting for a decision. Delet
 
 ### [2026-09-25] — device MatMul's bit-parity rests on behaviour WGSL does not promise
 - **Where**: `accel/internal/wgpu/matmul.go` (`matmulWGSL`), `accel/nn_matmul.go`, and the default-on hook in `nn/device_matmul_wiring.go`
-- **What**: `ENG.md` now defines a device float32 result as the correctly rounded value of the exact operation, computed in integers, because WGSL lets an implementation contract, reassociate and flush subnormals. Device MatMul predates that rule: it accumulates `acc + a*b` in `f32` and matches the CPU only because Metal and Go on arm64 both fuse (asserted with `==` on the M3). The same measurement for `EdgeSum` on 2026-09-25 showed Metal fusing exactly like arm64, so today's parity is real, but a conforming implementation that reassociated the loop or flushed a subnormal would break it, and amd64's CPU, which does not fuse, already disagrees with the device.
+- **What**: decision record 0014 defines a device float32 result as the correctly rounded value of the exact operation, computed in integers, because WGSL lets an implementation contract, reassociate and flush subnormals. Device MatMul predates that rule: it accumulates `acc + a*b` in `f32` and matches the CPU only because Metal and Go on arm64 both fuse (asserted with `==` on the M3). The same measurement for `EdgeSum` on 2026-09-25 showed Metal fusing exactly like arm64, so today's parity is real, but a conforming implementation that reassociated the loop or flushed a subnormal would break it, and amd64's CPU, which does not fuse, already disagrees with the device.
 - **Suggestion**: move MatMul to the exact rule — each output the correctly rounded exact dot product — on both CPU and device. That changes `nn.MatMul`'s results, which are released, so it waits for the owner; it also costs CPU time that has to be measured against M19's all-core baseline first.
 - **Status**: pending
 
@@ -327,6 +362,12 @@ Out-of-scope issues discovered during development, waiting for a decision. Delet
 - **What**: it calls `insyra.LogFatal`, which under the default configuration is `log.Fatalf`, so a bad path ends the host program. Measured on 2026-09-19: a program calling `gplot.SaveChart(plt, "/no/such/dir/chart.png")` printed `<{[insyra - FATAL!]}> gplot.SaveChart: Failed to save chart: open /no/such/dir/chart.png: no such file or directory` and exited with status 1; the statement after the call never ran. `insyra.Config.SetDontPanic(true)` downgrades it to a log line, which is what `Docs/gplot.md` and `Docs/Configuration.md` tell readers. The `error-philosophy` spec on this line covers `gplot` and `plot` chart *construction* and `plot.SavePNG`'s path check; it does not cover `gplot`'s saving, correctly, and no doc, skill or spec claims otherwise.
 - **Suggestion**: the fix is the error-returning `SaveChart`, which changes the signature and therefore stays on `0.4`. Nothing to do on the 0.3.x line but keep the documentation honest. When the two lines merge, this entry goes away with it.
 - **Status**: pending (0.4 carries the fix; recorded here so the gap is not mistaken for closed)
+
+### [2026-09-19] — `BartlettTest` gave up most of its speed when it stopped reading groups in parallel
+- **Where**: `stats` `LeveneTest` and `BartlettTest`, their per-group `testSeries` reads
+- **What**: the input-refusal backport made both read their groups one after another, so a nil group cannot end the process from inside a goroutine. Measured on the 8-core M3, 8 groups of 200,000 values, best of 5 runs of 5 iterations: Levene 37.2 ms before (parallel, no per-value check) against 121.5 ms after; Bartlett 2.25 ms against 10.37 ms. Putting the reads back on goroutines, on a patched copy, gave Levene 117.3 ms and Bartlett 4.37 ms. For Levene almost all of the cost is the validation the refusal exists for; for Bartlett 6.0 ms of the 8.1 ms is parallelism and could be recovered.
+- **Suggestion**: if Bartlett's speed matters, read its groups on goroutines again, after deciding how a nil group is refused before any goroutine starts. Leave Levene alone.
+- **Status**: pending
 
 ### [2026-09-17] — psych 2.6.5's `faRotations` tie-break picks a start that did not tie, and nobody upstream has been told
 - **Where**: upstream `psych::faRotations`; recorded on our side in [stats/testdata/crosslang_baseline.R](stats/testdata/crosslang_baseline.R) and in the comment at `factorParityTol` in [stats/factor_analysis_test.go](stats/factor_analysis_test.go)
@@ -365,6 +406,12 @@ Out-of-scope issues discovered during development, waiting for a decision. Delet
 - **Suggestion**: returning an empty table instead of nil changes a returned value, so on the 0.3.x line the nil stays (the never-nil version lives on 0.4 as `lp-never-returns-a-nil-table`). `Docs/lp.md` was corrected on 2026-09-18: both Returns sections say the solution is nil when the solve produces none, and both examples check it. What is left is the code decision for a future release.
 - **Status**: won't fix (2026-10-18). Both functions are Deprecated and removed in 0.4, where `Solve` and `SolveFile` return an error. Changing a returned value on a function that is about to go would break `result == nil` checks for little gain, and the documentation already tells callers to check. Delete this entry with the functions.
 
+### [2026-08-01] — decision-tree sample weights would need float weights in integer accumulators
+- **Where**: `ml` decision trees, their histogram accumulators
+- **What**: decision record 0020 fixed reduction accumulators as integers so that any split of the work gives the same tree. Tree sample weights would push float weights into those accumulators, which is an architecture decision against that record, not a feature. Cross-validation weights did not need it: `Estimator` gained an optional `FitWeighted`, and `CrossValidateWeighted` subsets weights with each fold's own indices, the way scikit-learn routes `sample_weight` to fit and scores unweighted.
+- **Suggestion**: leave tree weights out until a caller needs them. If one does, decide first how weights are quantised into the fixed-point accumulator, and write that as a new decision record.
+- **Status**: pending (open on purpose)
+
 ### [2026-08-01] — multi-GPU planning and execution coverage
 - **Where**: `accel/planner.go` (`PlanShardable`, weighted per-device `ShardAssignment`s), `accel/exact.go` (per-assignment dispatch)
 - **What**: the planner retains capability-weighted heterogeneous assignments and its existing `MergePolicy`. `ExecuteNearestExact` now dispatches one worker per assignment, uses the bounded chunk seam, merges by input range, and falls back per assignment without changing the exact CPU decision.
@@ -373,7 +420,7 @@ Out-of-scope issues discovered during development, waiting for a decision. Delet
 
 ### [2026-08-01] — the GPU backend is verified on Apple and Metal only
 - **Where**: `accel/`, the whole device path
-- **What**: every numeric result the backend produces has been checked bit-for-bit against its CPU reference, but only on an Apple M3 through Metal. `add-accel-gpu-execution` required the same check on a Windows or Linux host with an NVIDIA or AMD GPU before archiving; no such machine was available and the task was closed without it. Bit-parity depends on both toolchains contracting multiply-add identically, which is a property of the platform rather than of the kernel — so it is measured where it runs and cannot be inferred for a platform nobody has run it on. Vulkan and DirectX 12 paths compile and are exercised by no numeric test.
+- **What**: every numeric result the backend produces has been checked bit-for-bit against its CPU reference, but only on an Apple M3 through Metal. `add-accel-gpu-execution` required the same check on a Windows or Linux host with an NVIDIA or AMD GPU before archiving; no such machine was available and the task was closed without it. Bit-parity depends on both toolchains contracting multiply-add identically, which is a property of the platform rather than of the kernel — so it is measured where it runs and cannot be inferred for a platform nobody has run it on. Since then the resident `EdgeSum` (M36), `tanh` on all 2^32 inputs (M37), the topology checkpoint (M39) and caller kernels (M40) have passed bit for bit on an NVIDIA GeForce GT 1030 over Vulkan; DirectX 12 has not been checked, and nothing has run on AMD.
 - **Suggestion**: run `INSYRA_ACCEL_GPU_TESTS=1 go test ./accel/...` on a non-Apple host with a discrete GPU. If parity fails there, the fix is not a kernel change but a per-platform gate: the exact-nearest operation already recomputes untrustworthy rows in `float64`, so a platform that cannot match bit-for-bit can widen that path rather than lose the operation. Also worth measuring there is whether the profitability threshold moves — PCIe transfer should push it up, not down, and the value in `accel/exact.go` is calibrated on unified memory.
 - **Status**: pending
 

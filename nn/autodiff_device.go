@@ -14,18 +14,26 @@ import (
 // missing and the host runs it instead. Resident tensors need that mode, since
 // a device cannot reproduce the host's default arithmetic.
 //
+// accel.PrecisionFloat32 is PrecisionFloat32Rounded for every operation of
+// the tape, and in addition lets Custom record an operation on resident
+// tensors, whose kernel is the caller's own and returns whatever the device
+// computes. Use it only for a step that runs a kernel of your own through
+// accel.Submit: its results then depend on the device, and the tape no longer
+// promises the same bits on another device or on the host.
+//
 // In this release the mode covers MatMul, Add and their gradients, gradient
 // accumulation, SGD, Adam and AdamW. Other operations keep their default arithmetic on the
-// host and are refused on resident tensors. accel.PrecisionFloat32, which
-// would accept whatever a device returns, is not available on a tape.
+// host and are refused on resident tensors.
 func (t *Tape) SetPrecision(precision accel.Precision) error {
 	switch precision {
 	case "", accel.PrecisionExact:
 		t.precision = accel.PrecisionExact
 	case accel.PrecisionFloat32Rounded:
 		t.precision = accel.PrecisionFloat32Rounded
+	case accel.PrecisionFloat32:
+		t.precision = accel.PrecisionFloat32
 	default:
-		return fmt.Errorf("tape precision %q is not supported; use %q or %q", precision, accel.PrecisionExact, accel.PrecisionFloat32Rounded)
+		return fmt.Errorf("tape precision %q is not supported; use %q, %q or %q", precision, accel.PrecisionExact, accel.PrecisionFloat32Rounded, accel.PrecisionFloat32)
 	}
 	return nil
 }
@@ -38,26 +46,29 @@ func (t *Tape) GetPrecision() accel.Precision {
 	return t.precision
 }
 
-func (t *Tape) rounded() bool { return t.precision == accel.PrecisionFloat32Rounded }
+// rounded reports whether the built-in operations compute in the rounded
+// float32 arithmetic, which a PrecisionFloat32 tape does too.
+func (t *Tape) rounded() bool {
+	return t.precision == accel.PrecisionFloat32Rounded || t.precision == accel.PrecisionFloat32
+}
 
 // Clear forgets the recorded operations and releases every device tensor the
 // tape created for the step: operation outputs and gradients. Parameters and
-// optimizer state stay, so training continues across a Clear. Tensors the
-// caller supplied, including the inputs of the step, are the caller's to
-// Release.
-func (t *Tape) Clear() {
-	t.ops = nil
-	t.grads = make(map[*Tensor]*Tensor)
-	releaseAll(t.withoutParameters(t.owned))
-	releaseAll(t.gradOwned)
-	for _, release := range t.releasers {
-		release()
+// optimizer state stay, so training continues across a Clear. The parameter
+// gradients are discarded unless ClearOptions.KeepGradients asks to keep them;
+// each call decides for itself. Tensors the caller supplied, including the
+// inputs of the step, are the caller's to Release. More than one options value
+// clears everything and makes the tape unusable: every later Param, Backward
+// and BackwardFrom returns that error, as a second NewTape seed does.
+func (t *Tape) Clear(opts ...ClearOptions) {
+	if len(opts) > 1 {
+		if t.err == nil {
+			t.err = fmt.Errorf("Clear: at most one ClearOptions may be given, got %d", len(opts))
+		}
+		t.clearStep(false)
+		return
 	}
-	t.releasers = nil
-	t.owned, t.gradOwned = nil, nil
-	for _, parameter := range t.params {
-		parameter.grad = nil
-	}
+	t.clearStep(len(opts) == 1 && opts[0].KeepGradients)
 }
 
 // Close releases everything the tape holds on a device: what Clear releases,
@@ -67,7 +78,7 @@ func (t *Tape) Close() {
 	if t.closed {
 		return
 	}
-	t.Clear()
+	t.clearStep(false)
 	for _, parameter := range t.params {
 		parameter.value.Release()
 		parameter.releaseState()
@@ -80,25 +91,6 @@ func (t *Tape) checkOpen() error {
 		return fmt.Errorf("tape is closed")
 	}
 	return nil
-}
-
-// withoutParameters drops tensors that were marked as parameters after an
-// operation produced them: a parameter belongs to the tape until Close, not
-// to the step that created it.
-func (t *Tape) withoutParameters(tensors []*Tensor) []*Tensor {
-	kept := make([]*Tensor, 0, len(tensors))
-	for _, tensor := range tensors {
-		if t.marked[tensor] == nil {
-			kept = append(kept, tensor)
-		}
-	}
-	return kept
-}
-
-func releaseAll(tensors []*Tensor) {
-	for _, tensor := range tensors {
-		tensor.Release()
-	}
 }
 
 // own registers a device tensor the tape created, so Clear releases it.
@@ -268,6 +260,40 @@ func (t *Tape) addResident(a, b *Tensor) (*Tensor, error) {
 			return nil, err
 		}
 		return []*Tensor{upstream, t.own(dB)}, nil
+	})
+	return output, nil
+}
+
+// tanhResident applies tanh to a resident float32 tensor and records a VJP
+// that stays on the device; both are the bits the host gives in this mode.
+func (t *Tape) tanhResident(input *Tensor) (*Tensor, error) {
+	if input.dtype != DTypeFloat32 {
+		return nil, fmt.Errorf("autodiff tanh on a device needs a float32 input, got %s", dtypeName(input.dtype))
+	}
+	values, err := accel.RoundedTanh(input.device)
+	if err != nil {
+		return nil, err
+	}
+	output, err := newResidentTensor(input.shape, values)
+	if err != nil {
+		values.Release()
+		return nil, err
+	}
+	t.own(output)
+	t.record("Tanh", []*Tensor{input}, output, func(upstream *Tensor) ([]*Tensor, error) {
+		if !upstream.onDevice() {
+			return nil, fmt.Errorf("tanh upstream must be on the device")
+		}
+		gradient, err := accel.RoundedTanhGrad(output.device, upstream.device)
+		if err != nil {
+			return nil, err
+		}
+		dInput, err := newResidentTensor(input.shape, gradient)
+		if err != nil {
+			gradient.Release()
+			return nil, err
+		}
+		return []*Tensor{t.own(dInput)}, nil
 	})
 	return output, nil
 }
@@ -469,6 +495,93 @@ func (t *Tape) softmaxCrossEntropyResident(logits, labels *Tensor) (*Tensor, err
 			return nil, err
 		}
 		gradient, err := newResidentTensor(logits.shape, grad)
+		if err != nil {
+			return nil, err
+		}
+		return []*Tensor{t.own(gradient), nil}, nil
+	})
+	return loss, nil
+}
+
+// softResidentShape checks the operands of a soft-target loss that live on a
+// device and returns their rows and classes.
+func softResidentShape(op string, logits, other *Tensor) (int, int, error) {
+	if logits.dtype != DTypeFloat32 || other.dtype != DTypeFloat32 {
+		return 0, 0, fmt.Errorf("%s on a device needs float32 tensors", op)
+	}
+	if len(logits.shape) != 2 || !sameShape(logits.shape, other.shape) {
+		return 0, 0, fmt.Errorf("%s requires two [N,C] tensors of the same shape, got %v and %v", op, logits.shape, other.shape)
+	}
+	rows, classes := logits.shape[0], logits.shape[1]
+	if rows == 0 || classes == 0 {
+		return 0, 0, fmt.Errorf("%s requires non-empty logits", op)
+	}
+	if rows >= 1<<24 {
+		return 0, 0, fmt.Errorf("%s in PrecisionFloat32Rounded supports fewer than 2^24 rows, got %d", op, rows)
+	}
+	return rows, classes, nil
+}
+
+// softTargetResident is SoftTargetCrossEntropy for logits and targets on one
+// device. The targets are not read back, so a row that is not a probability
+// distribution is not refused.
+func (t *Tape) softTargetResident(logits, targets *Tensor) (*Tensor, error) {
+	rows, classes, err := softResidentShape("soft-target cross-entropy", logits, targets)
+	if err != nil {
+		return nil, err
+	}
+	buffer, state, err := accel.RoundedSoftTargetCrossEntropy(logits.device, targets.device, rows, classes)
+	if err != nil {
+		return nil, err
+	}
+	t.releasers = append(t.releasers, state.Release)
+	loss, err := newResidentTensor(nil, buffer)
+	if err != nil {
+		return nil, err
+	}
+	t.own(loss)
+	t.record("SoftTargetCrossEntropy", []*Tensor{logits, targets}, loss, func(upstream *Tensor) ([]*Tensor, error) {
+		if !upstream.onDevice() || len(upstream.shape) != 0 {
+			return nil, fmt.Errorf("soft-target cross-entropy upstream must be a scalar on the device")
+		}
+		grad, err := accel.RoundedSoftTargetCrossEntropyGrad(state, targets.device, upstream.device, rows, classes)
+		if err != nil {
+			return nil, err
+		}
+		gradient, err := newResidentTensor(logits.shape, grad)
+		if err != nil {
+			return nil, err
+		}
+		return []*Tensor{t.own(gradient), nil}, nil
+	})
+	return loss, nil
+}
+
+// distillationResident is DistillationLoss for student and teacher on one device.
+func (t *Tape) distillationResident(student, teacher *Tensor) (*Tensor, error) {
+	rows, classes, err := softResidentShape("distillation loss", student, teacher)
+	if err != nil {
+		return nil, err
+	}
+	buffer, state, err := accel.RoundedDistillation(student.device, teacher.device, rows, classes)
+	if err != nil {
+		return nil, err
+	}
+	t.releasers = append(t.releasers, state.Release)
+	loss, err := newResidentTensor(nil, buffer)
+	if err != nil {
+		return nil, err
+	}
+	t.own(loss)
+	t.record("DistillationLoss", []*Tensor{student, teacher}, loss, func(upstream *Tensor) ([]*Tensor, error) {
+		if !upstream.onDevice() || len(upstream.shape) != 0 {
+			return nil, fmt.Errorf("distillation upstream must be a scalar on the device")
+		}
+		grad, err := accel.RoundedDistillationGrad(state, student.device, teacher.device, upstream.device, rows, classes)
+		if err != nil {
+			return nil, err
+		}
+		gradient, err := newResidentTensor(student.shape, grad)
 		if err != nil {
 			return nil, err
 		}

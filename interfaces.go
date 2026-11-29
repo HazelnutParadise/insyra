@@ -119,6 +119,8 @@ type IDataList interface {
 	ShowTail(n int)
 	ShowTypes()
 	ShowTypesRange(startEnd ...any)
+	// String returns the view Show prints, without colour and 80 columns wide.
+	String() string
 
 	// conversion
 	ParseNumbers() *DataList
@@ -204,6 +206,8 @@ type IDataTable interface {
 	// Returns:
 	// - map[string][]any: DataTable represented as a map of columns
 	ToMap(useNamesAsKeys ...bool) map[string][]any
+	// String returns the view Show prints, without colour and 80 columns wide.
+	String() string
 	Show()
 	ShowTypes()
 	ShowRange(startEnd ...any)
@@ -258,6 +262,7 @@ type IDataTable interface {
 	Clone() *DataTable
 	SliceRows(from, to int) *DataTable
 	SliceCols(from, to any) *DataTable
+	ColRange(from, to any) *DataTable
 	To2DSlice() [][]any
 	SimpleRandomSample(sampleSize int) *DataTable
 	Sample(n int, withReplacement bool, options ...SamplingOptions) *DataTable
@@ -325,7 +330,12 @@ type IDataTable interface {
 	ToJSONString(useColNames bool) string
 	// ToExcel writes the DataTable as one sheet of the workbook at filePath,
 	// leaving the workbook's other sheets as they were.
+	//
+	// Deprecated: use excel.Write. Removed in 0.4.
 	ToExcel(filePath string, opts ExcelWriteOptions) error
+	// WriteExcel writes the DataTable as a one-sheet workbook to w.
+	//
+	// Deprecated: use excel.WriteTo. Removed in 0.4.
 	WriteExcel(w io.Writer, opts ExcelWriteOptions) error
 
 	ToSQL(db *gorm.DB, tableName string, options ...ToSQLOptions) error
@@ -350,14 +360,23 @@ type IDataTable interface {
 	FillByInterpolation(...string) *DataTable
 
 	// Encoding
+
+	// Deprecated: use preprocess.OneHotEncode. Removed in 0.4.
 	OneHotEncode(opts OneHotOptions) (*DataTable, *OneHotEncoder, error)
+	// Deprecated: use preprocess.LabelEncode. Removed in 0.4.
 	LabelEncode(opts LabelEncodeOptions) (*DataTable, *LabelEncoder, error)
+	// Deprecated: use preprocess.OrdinalEncode. Removed in 0.4.
 	OrdinalEncode(opts OrdinalEncodeOptions) (*DataTable, *OrdinalEncoder, error)
 
 	// Scaling
+
+	// Deprecated: use preprocess.StandardScale. Removed in 0.4.
 	StandardScale(cols ...string) (*DataTable, *StandardScaler, error)
+	// Deprecated: use preprocess.MinMaxScale. Removed in 0.4.
 	MinMaxScale(featureMin, featureMax float64, cols ...string) (*DataTable, *MinMaxScaler, error)
+	// Deprecated: use preprocess.RobustScale. Removed in 0.4.
 	RobustScale(cols ...string) (*DataTable, *RobustScaler, error)
+	// Deprecated: use preprocess.MaxAbsScale. Removed in 0.4.
 	MaxAbsScale(cols ...string) (*DataTable, *MaxAbsScaler, error)
 
 	ReplaceInRow(rowIndex int, oldValue, newValue any, mode ...int) *DataTable

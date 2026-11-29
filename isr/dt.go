@@ -119,7 +119,11 @@ func (d DataTable) From(item any) *DataTable {
 		if val.FilePath == "" {
 			insyra.LogWarning("isr", "DT.From", "Excel FilePath cannot be empty")
 		}
-		t.DataTable, err = insyra.ReadExcelSheet(val.FilePath, val.SheetName, val.InputOpts.FirstCol2RowNames, val.InputOpts.FirstRow2ColNames)
+		if val.InputOpts.RawStrings {
+			t.DataTable, err = insyra.ReadExcelSheet(val.FilePath, val.SheetName, val.InputOpts.FirstCol2RowNames, val.InputOpts.FirstRow2ColNames, true) //nolint:staticcheck // keeps the 0.3.x default (text with a warning) until 0.4
+		} else {
+			t.DataTable, err = insyra.ReadExcelSheet(val.FilePath, val.SheetName, val.InputOpts.FirstCol2RowNames, val.InputOpts.FirstRow2ColNames) //nolint:staticcheck // keeps the 0.3.x default (text with a warning) until 0.4
+		}
 		if err != nil {
 			recordDT(&t, "DT.From", "%v", err)
 		}
@@ -187,8 +191,8 @@ func (t *DataTable) Col(col any) *DataList {
 		l.DataList = t.GetColByNumber(v)
 	case string:
 		l.DataList = t.GetCol(v)
-	case name:
-		colDt := t.FilterColsByColNameEqualTo(v.value)
+	case NameSelector:
+		colDt := t.FilterColsByColNameEqualTo(v.Value())
 		l.DataList = colDt.GetColByNumber(0)
 	default:
 		insyra.LogWarning("isr", "DT.Col", "got unexpected selector type %T; use an int, an Excel index string, or isr.Name", col)
@@ -202,8 +206,8 @@ func (t *DataTable) Row(row any) *DataList {
 	switch v := row.(type) {
 	case int:
 		l.DataList = t.GetRow(v)
-	case name:
-		rowDt := t.FilterRowsByRowNameEqualTo(v.value)
+	case NameSelector:
+		rowDt := t.FilterRowsByRowNameEqualTo(v.Value())
 		l.DataList = rowDt.GetRow(0)
 	default:
 		insyra.LogWarning("isr", "DT.Row", "got unexpected selector type %T; use an int or isr.Name", row)
@@ -218,8 +222,8 @@ func (t *DataTable) At(row any, col any) any {
 		switch r := row.(type) {
 		case int:
 			return t.GetElementByNumberIndex(r, v)
-		case name:
-			rowDt := t.FilterRowsByRowNameEqualTo(r.value)
+		case NameSelector:
+			rowDt := t.FilterRowsByRowNameEqualTo(r.Value())
 			return rowDt.GetElementByNumberIndex(0, v)
 		default:
 			insyra.LogWarning("DT", "At", "got unexpected type %T. Returning nil.", row)
@@ -228,20 +232,20 @@ func (t *DataTable) At(row any, col any) any {
 		switch r := row.(type) {
 		case int:
 			return t.GetElement(r, v)
-		case name:
-			rowDt := t.FilterRowsByRowNameEqualTo(r.value)
+		case NameSelector:
+			rowDt := t.FilterRowsByRowNameEqualTo(r.Value())
 			return rowDt.GetElement(0, v)
 		default:
 			insyra.LogWarning("DT", "At", "got unexpected type %T. Returning nil.", row)
 		}
-	case name:
+	case NameSelector:
 		switch r := row.(type) {
 		case int:
-			colDt := t.FilterColsByColNameEqualTo(v.value)
+			colDt := t.FilterColsByColNameEqualTo(v.Value())
 			return colDt.GetElementByNumberIndex(r, 0)
-		case name:
-			rowDt := t.FilterRowsByRowNameEqualTo(r.value)
-			colDt := rowDt.FilterColsByColNameEqualTo(v.value)
+		case NameSelector:
+			rowDt := t.FilterRowsByRowNameEqualTo(r.Value())
+			colDt := rowDt.FilterColsByColNameEqualTo(v.Value())
 			return colDt.GetElementByNumberIndex(0, 0)
 		default:
 			insyra.LogWarning("DT", "At", "got unexpected type %T. Returning nil.", row)
@@ -356,7 +360,7 @@ func fromRowToDT(t *DataTable, val map[any]any, kind string) error {
 		t.AppendRowsByColIndex(strMap)
 	} else if isNameKey(val) {
 		for k, v := range val {
-			strMap[k.(name).value] = v
+			strMap[k.(NameSelector).Value()] = v
 		}
 		t.AppendRowsByColName(strMap)
 	} else {
@@ -370,7 +374,7 @@ func fromRowToDT(t *DataTable, val map[any]any, kind string) error {
 func describeRowKeys(m map[any]any) string {
 	for k := range m {
 		switch k.(type) {
-		case string, int, name:
+		case string, int, NameSelector:
 		default:
 			return fmt.Sprintf("key %v has type %T", k, k)
 		}
@@ -410,7 +414,7 @@ func isInt(m any) bool {
 
 func isNameKey(m map[any]any) bool {
 	for k := range m {
-		_, ok := k.(name)
+		_, ok := k.(NameSelector)
 		if !ok {
 			return false
 		}
@@ -419,7 +423,7 @@ func isNameKey(m map[any]any) bool {
 }
 
 // func isName(m any) bool {
-// 	_, ok := m.(name)
+// 	_, ok := m.(NameSelector)
 // 	return ok
 // }
 

@@ -16,7 +16,9 @@ The `parquet` package provides read and write support for the Apache Parquet fil
   - [ReadColumn](#readcolumn)
 - [CCL Support](#ccl-support)
   - [FilterWithCCL](#filterwithccl)
+  - [StreamFilterWithCCL](#streamfilterwithccl)
   - [ApplyCCL](#applyccl)
+  - [ExplainFilterWithCCL, ExplainApplyCCL](#explainfilterwithccl-explainapplyccl)
   - [Type Constraints](#type-constraints)
 - [Examples](#examples)
 
@@ -235,7 +237,7 @@ The `parquet` package provides CCL (Column Calculation Language) support for dir
 
 ### Batches of 1,000 rows
 
-`FilterWithCCL` and `ApplyCCL` read the file 1,000 rows at a time and give the answer the same expression gives on the file loaded with `Read`:
+`FilterWithCCL`, `StreamFilterWithCCL` and `ApplyCCL` read the file 1,000 rows at a time and give the answer the same expression gives on the file loaded with `Read`:
 
 - an aggregate such as `AVG(A)`, `SUM(A:C)` or `STDEV(A - 1)` is computed over the whole file;
 - the row index `#` is the row's position in the file, counted from 0;
@@ -243,7 +245,7 @@ The `parquet` package provides CCL (Column Calculation Language) support for dir
 
 For example, on a file whose column `A` holds 1 to 2,500, `FilterWithCCL(ctx, path, "A > AVG(A)")` keeps the 1,250 rows from 1,251 on, and `"# == 0"` keeps the first row only. In `ApplyCCL`, each statement sees the file as the statements before it leave it, so `NEW('c') = A - AVG(A); NEW('d') = ['c'] / SUM(['c'])` divides by the sum of the new column.
 
-The aggregates computed this way are `SUM`, `AVG`, `COUNT`, `MIN`, `MAX`, `VAR`, `VARP`, `STDEV` and `STDEVP`. Before any row is evaluated, the file is read again for them, keeping only running totals, so memory still holds one batch at a time:
+The aggregates computed this way are `SUM`, `AVG`, `COUNT`, `COUNTA`, `MIN`, `MAX`, `VAR`, `VARP`, `STDEV` and `STDEVP`. Before any row is evaluated, the file is read again for them, keeping only running totals, so memory still holds one batch at a time:
 
 - each extra read feeds one argument of an aggregate, and each column of a range or of `@` is an argument of its own;
 - `VAR`, `VARP`, `STDEV` and `STDEVP` read each argument twice;
@@ -262,7 +264,7 @@ A part that cannot be computed, such as `STDEV(A)` over a single value or `A.500
 
 Anything else that reads beyond the current row is computed by reading the whole of the columns the expression reads, and only those, into memory, and evaluating the expression the way `AddColUsingCCL` and `ExecuteCCL` do on a loaded table, so its answer is the table's, and it fails where the table fails, for the same reason:
 
-- `MEDIAN`, or an aggregate registered with `RegisterAggregateFunction` from `engine/ccl`, including one registered under a built-in name;
+- `MEDIAN`, `COUNTIF`, `SUMIF`, `AVGIF`, or an aggregate registered with `RegisterAggregateFunction` from `engine/ccl`, including one registered under a built-in name;
 - a row reference computed from the current row, such as `A.(# - 1)`;
 - a column range inside an expression an aggregate is computed over, such as `COUNT(IF(A > 0, A:B, 0))`;
 - a sequence function anywhere but as the whole expression: inside another sequence function or an aggregate, such as `LAG(CUMSUM(A), 1)` or `SUM(CUMSUM(A))`, or inside another expression, such as `CUMSUM(A) + 1`, which fails here as it fails on a loaded table.
@@ -272,7 +274,13 @@ Anything else that reads beyond the current row is computed by reading the whole
 ### FilterWithCCL
 
 ```go
-func FilterWithCCL(ctx context.Context, path string, filterExpr string) (*insyra.DataTable, error)
+func FilterWithCCL(ctx context.Context, path string, filterExpr string, opts ...FilterWithCCLOptions) (*insyra.DataTable, error)
+
+type FilterWithCCLOptions struct {
+    MaxRows            int64    // 0 = no limit
+    RefuseWholeColumns bool
+    Columns            []string // the result's columns, by name; empty = all
+}
 ```
 
 **Description:** Applies a CCL filter expression to a Parquet file and returns filtered results as a `DataTable`. The filter expression should evaluate to a boolean value for each row.
@@ -282,6 +290,10 @@ func FilterWithCCL(ctx context.Context, path string, filterExpr string) (*insyra
 - `ctx`: Context for cancellation
 - `path`: Path to the input Parquet file
 - `filterExpr`: CCL expression that evaluates to boolean (e.g., `"(A > 100) && (B == 'active')"`)
+- `opts`: Optional, at most one. Limits what the filter may hold in memory; the zero value sets no limit.
+  - `MaxRows`: the most rows the filter may keep. The call stops reading at the first kept row past it, closes the file and returns `nil` with an error matching `errors.Is(err, parquet.ErrCCLRowLimit)`. No partial table is returned. It limits the result only: the columns an expression that needs whole columns loads are what `RefuseWholeColumns` is for. A negative value is an error.
+  - `Columns`: the columns of the result, by name, in the order given; empty means every column. The filter can still read any column of the file, and every pass still reads every column, so it saves the result's memory only. A name the file does not have, or one given twice, is an error before anything is read. When the file has two columns of one name, the name selects the first.
+  - `RefuseWholeColumns`: an expression that would load whole columns into memory (see [Batches of 1,000 rows](#batches-of-1000-rows)) is an error matching `errors.Is(err, parquet.ErrCCLWholeColumnsRefused)`, with the reason. When the plan already says so, the file's data is not read at all; when only the data decides it, the call fails as soon as it does.
 
 **Returns:**
 
@@ -298,6 +310,40 @@ if err != nil {
     panic(err)
 }
 filtered.Show()
+
+// Keep at most a million rows, and refuse an expression that would load whole columns.
+filtered, err = parquet.FilterWithCCL(ctx, "data.parquet", "A > 100",
+    parquet.FilterWithCCLOptions{MaxRows: 1_000_000, RefuseWholeColumns: true})
+if errors.Is(err, parquet.ErrCCLRowLimit) {
+    // more than a million rows matched; filtered is nil
+}
+```
+
+### StreamFilterWithCCL
+
+```go
+func StreamFilterWithCCL(ctx context.Context, path string, filterExpr string, opts ...FilterWithCCLOptions) iter.Seq2[*insyra.DataTable, error]
+```
+
+**Description:** Gives the rows `FilterWithCCL` would return, in the same order, batch by batch, without holding them, so a filter that keeps most of a large file can be written to a CSV file, a database or any other sink as it is read. `FilterWithCCL` is this filter collected into one table. Measured on a 1,000,000-row file of an integer and a text column kept whole: `FilterWithCCL` peaked at 123 to 190 MB of heap, the stream at 71 MB whatever the row groups.
+
+- A batch holds the kept rows of one read of the file, at most 1,000; batch sizes are not promised. When nothing is kept, one table with the columns and no rows is given, so a sink still has its header.
+- `opts` work as for `FilterWithCCL`. With `MaxRows`, the rows within the limit are given before the error matching `ErrCCLRowLimit`.
+- An expression that needs whole columns still holds them, and one value per row, as `ExplainFilterWithCCL` reports; its plan describes the stream too, except that the stream does not hold the result.
+- A failure arrives once, as a `nil` table and the error, and ends the sequence. One after the first batch, such as an evaluation error at a later row or a cancelled `ctx`, comes after the earlier batches were given; what your sink already wrote is yours to keep or discard. Leaving the loop early stops the read and closes the file.
+
+**Example:**
+
+```go
+for batch, err := range parquet.StreamFilterWithCCL(ctx, "sales.parquet", "['amount'] > 100",
+    parquet.FilterWithCCLOptions{Columns: []string{"id", "amount"}}) {
+    if err != nil {
+        return err
+    }
+    if err := save(batch); err != nil { // your sink: a database insert, a file, a channel
+        return err
+    }
+}
 ```
 
 ### ApplyCCL
@@ -338,6 +384,52 @@ err := parquet.ApplyCCL(ctx, "data.parquet", `
 if err != nil {
     panic(err)
 }
+```
+
+### ExplainFilterWithCCL, ExplainApplyCCL
+
+```go
+func ExplainFilterWithCCL(ctx context.Context, path string, filterExpr string) (CCLPlan, error)
+func ExplainApplyCCL(ctx context.Context, path string, cclScript string) ([]CCLPlan, error)
+
+type CCLPlan struct {
+    Mode               CCLMode  // CCLStreamed, CCLStreamedSequence or CCLWholeColumns
+    Reasons            []string // why the mode is not CCLStreamed, or what only the data decides
+    NeededColumns      []string // the columns the expression reads
+    HeldColumns        []string // the columns loaded whole into memory
+    NumRows            int64    // the file's row count
+    MinDataPasses      int      // how many times the file's data is read
+    HeldCells          int64    // values held in memory besides the kept rows
+    HoldsResult        bool     // every kept row is held in memory
+    MayReadMore        bool     // only the data decides whether the call reads more
+    EstimatedHeldBytes int64    // estimate: the held columns' uncompressed size in the file
+}
+```
+
+**Description:** Says how `FilterWithCCL`, or each statement of `ApplyCCL`, would run on a file, without evaluating any row: only the file's metadata is read. Use it to see beforehand whether an expression reads the file again for an aggregate, loads whole columns, or keeps every matching row.
+
+- `Mode` is `CCLStreamed` when the rows are evaluated batch by batch, `CCLStreamedSequence` for a sequence function such as `LAG` that is the whole expression, and `CCLWholeColumns` when the columns the expression reads are loaded whole, with the reason in `Reasons`.
+- `MinDataPasses` and `HeldCells` are exact for a run that succeeds, unless `MayReadMore` is true. An aggregate such as `AVG(A)` adds a read before the rows are kept, `VAR` and `STDEV` two. A run that fails on the data can stop sooner.
+- `MayReadMore` is true when only the data decides, such as `LAG(A, COUNT(B))`, whose period is computed from the file, or `A > A.(MAX(B))`, whose row is.
+- `EstimatedHeldBytes` is an estimate from the file's metadata; the columns usually take more memory than that.
+- A plan Explain refuses, such as an expression that does not compile, is one the call refuses the same way. An accepted plan does not promise the call succeeds on the data. A column name the file does not have is reported in `Reasons`, because the call reports it only when it evaluates the first row.
+- `ExplainApplyCCL` returns one plan per statement. Each counts the reads its statement adds before the file is written; `ApplyCCL` then reads the file once more to write it, and twice more again when a column it writes holds another type of value further on, which only the data shows. A statement that writes nothing is reported as skipped. The file can change between `ExplainApplyCCL` and `ApplyCCL`.
+- `CCLPlan` has `String()` and `Show()`.
+
+**Example:**
+
+```go
+// sales.parquet has a column named amount.
+plan, err := parquet.ExplainFilterWithCCL(ctx, "sales.parquet", "['amount'] > MEDIAN(['amount'])")
+if err != nil {
+    panic(err)
+}
+plan.Show()
+// Plan: whole columns (aggregate function MEDIAN is not supported when the table is read in batches)
+// Reads:   amount
+// Holds:   amount, 50,000,000 rows (about 400 MB on disk, uncompressed)
+// Passes:  at least 2
+// Result:  every kept row is held in memory
 ```
 
 ### Type Constraints

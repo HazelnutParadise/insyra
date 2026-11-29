@@ -2,9 +2,7 @@
 
 ## Purpose
 What running an operation on a GPU must guarantee: the result is bit-identical to the CPU reference whatever the device, only operations measured to win are offered, the device is chosen by the work per row, and a submission too large for one dispatch is split rather than dropped.
-
 ## Requirements
-
 ### Requirement: A device result is bit-identical to its CPU reference
 The system SHALL ship a CPU reference implementation for every device operation, and SHALL verify on the running platform that the device result matches it bit for bit.
 
@@ -191,3 +189,73 @@ The system SHALL return an error that names the column when `ExecuteNearestExact
 #### Scenario: A non-numeric column stays ineligible
 - **WHEN** a buffer has `Type` `string` and holds `[]string`
 - **THEN** the call returns no answer with reason `dtype-not-eligible` and a nil error outside strict mode
+
+### Requirement: Bit-counting and select built-ins agree with the host
+The system SHALL compile device kernels with a WGSL compiler under which `countLeadingZeros`, `countTrailingZeros` and a scalar `select()` used as an operand of another expression give the host's result on every backend, so Insyra's kernels and a caller's kernel MAY use them.
+
+#### Scenario: Bit counts on the device
+- **WHEN** a kernel computes `countLeadingZeros` and `countTrailingZeros` of 0, 1, 0x80000000 and 0xffffffff
+- **THEN** the results are 32, 31, 0 and 0, and 32, 0, 31 and 0, as `math/bits` gives on the host
+
+#### Scenario: A select used as an operand
+- **WHEN** a kernel computes `(v >> 24u) | select(0u, 0xffffff00u, (v & 0x80000000u) != 0u)` for v = 0x12345678
+- **THEN** the result is 0x12, not the value of the select alone
+
+### Requirement: Rounded arithmetic does not depend on a compiler built-in
+The system SHALL compute correctly rounded division, square root, exp and log on the device from integer operations whose WGSL built-ins are identical on every backend, so that a subnormal input gives the host's result on Metal, Vulkan and DirectX 12.
+
+#### Scenario: A subnormal division on Vulkan
+- **WHEN** the device divides the float32 with bits 0x1 by the one with bits 0x2
+- **THEN** the result is 0.5, as on the host
+
+### Requirement: A write to a resident buffer is complete before later work uses it
+The system SHALL make a write to a resident buffer (an upload, `Write`, `WriteBits` or `Zero`) land before any later kernel or readback reads the buffer, on every backend.
+
+#### Scenario: Zero then read
+- **WHEN** a buffer holding nonzero words is zeroed and then read back
+- **THEN** every word read is zero, in every run
+
+### Requirement: A lost device is reported as lost
+The system SHALL report a lost GPU device as `ErrDeviceLost` with the fallback reason `device-lost`, and SHALL refuse every buffer and binding made on the lost device with that error.
+
+#### Scenario: A dispatch is stopped by the operating system
+- **WHEN** a dispatch runs long enough for the device to be lost
+- **THEN** the call that meets the loss returns an error for which `errors.Is(err, ErrDeviceLost)` is true
+- **AND** reading a buffer or submitting a binding made before the loss returns the same error
+
+### Requirement: The next call tries a new device
+The system SHALL release every object it made on a lost device and SHALL try to open a new device on the next call that needs one, reporting no device when the driver refuses.
+
+#### Scenario: The driver gives a new device
+- **WHEN** a caller creates a new buffer and binds the same kernel after the loss, and a new device opens
+- **THEN** the kernel runs on the new device and returns the correct result
+
+#### Scenario: The driver refuses a new device
+- **WHEN** the driver refuses to create a device after the loss
+- **THEN** creating a resident buffer fails with the fallback reason `no-accelerator`
+
+### Requirement: Built-in operations survive a lost device
+The system SHALL return a correct result from a built-in operation whose call meets a device loss, by computing it on the CPU.
+
+#### Scenario: Nearest-row search meets a loss
+- **WHEN** the device is lost during an exact nearest-row search
+- **THEN** the search returns the CPU result and reports that it was not accelerated
+
+### Requirement: Built-in kernels compile in the background
+
+The first resident buffer made on a device SHALL start compiling every built-in kernel in the background without holding the submission lock, so a computation waits for at most the kernel it needs; a compiled kernel SHALL be installed only once, and one a computation built first SHALL be released.
+
+#### Scenario: The first buffer on a device
+
+- **WHEN** a resident buffer is made on a device and the background compile finishes
+- **THEN** every built-in kernel is built and none reports an error
+
+### Requirement: Background compiling survives a lost device
+
+A kernel compiled in the background but not installed when its device is lost SHALL be released before the device is released, and a background compile whose device was released SHALL stop without compiling.
+
+#### Scenario: A loss between compile and install
+
+- **WHEN** a lost device is released while a compiled kernel waits to be installed
+- **THEN** that kernel is released first and the waiting slot is empty
+

@@ -186,6 +186,9 @@ func (b *DeviceBuffer) Device() Device { return b.device }
 // Len reports how many float32 values the buffer holds.
 func (b *DeviceBuffer) Len() int { return b.inner.Len() }
 
+// Released reports whether Release has been called.
+func (b *DeviceBuffer) Released() bool { return b == nil || b.inner == nil || b.inner.Released() }
+
 // ToHost copies the values back, waiting for every earlier kernel that wrote
 // to the buffer. It is the only way values leave the device.
 func (b *DeviceBuffer) ToHost() ([]float32, error) {
@@ -338,6 +341,60 @@ func RoundedLog(x *DeviceBuffer) (*DeviceBuffer, error) {
 	return x.wrap(out)
 }
 
+// RoundedExpm1 computes e^x - 1 for each element of a resident array,
+// correctly rounded.
+func RoundedExpm1(x *DeviceBuffer) (*DeviceBuffer, error) {
+	if x == nil {
+		return nil, errors.New("accel: device buffer is nil")
+	}
+	out, err := wgpu.Expm1Rounded(x.inner)
+	if err != nil {
+		return nil, residentFailure(err)
+	}
+	return x.wrap(out)
+}
+
+// RoundedLog1p computes log(1+x) for each element of a resident array,
+// correctly rounded.
+func RoundedLog1p(x *DeviceBuffer) (*DeviceBuffer, error) {
+	if x == nil {
+		return nil, errors.New("accel: device buffer is nil")
+	}
+	out, err := wgpu.Log1pRounded(x.inner)
+	if err != nil {
+		return nil, residentFailure(err)
+	}
+	return x.wrap(out)
+}
+
+// RoundedTanh computes tanh(x) for each element of a resident array,
+// correctly rounded: the bits nn.Tanh returns on the host.
+func RoundedTanh(x *DeviceBuffer) (*DeviceBuffer, error) {
+	if x == nil {
+		return nil, errors.New("accel: device buffer is nil")
+	}
+	out, err := wgpu.TanhRounded(x.inner)
+	if err != nil {
+		return nil, residentFailure(err)
+	}
+	return x.wrap(out)
+}
+
+// RoundedTanhGrad returns the gradient of tanh for each element from its
+// output y and the upstream gradient: RN(upstream * RN(1 - RN(y*y))), each step
+// rounded once and an exactly-zero result +0, the bits nn's
+// PrecisionFloat32Rounded tape gives on the host.
+func RoundedTanhGrad(y, upstream *DeviceBuffer) (*DeviceBuffer, error) {
+	if err := sameDevice(y, upstream); err != nil {
+		return nil, err
+	}
+	out, err := wgpu.TanhGradRounded(y.inner, upstream.inner)
+	if err != nil {
+		return nil, residentFailure(err)
+	}
+	return y.wrap(out)
+}
+
 // SoftmaxCrossEntropyState holds what the gradient of a cross-entropy loss
 // reuses from its forward pass, so each exponential is computed once. It
 // occupies device memory until Release is called.
@@ -398,6 +455,103 @@ func RoundedSoftmaxCrossEntropyGrad(state *SoftmaxCrossEntropyState, labels, ups
 		return nil, residentFailure(err)
 	}
 	return labels.wrap(out)
+}
+
+// SoftLossState holds what the gradient of a soft-target loss reuses from its
+// forward pass. It occupies device memory until Release is called.
+type SoftLossState struct {
+	inner  *wgpu.SoftState
+	device Device
+	bytes  uint64
+}
+
+// Release frees the state. It is idempotent.
+func (s *SoftLossState) Release() {
+	if s == nil || s.inner == nil {
+		return
+	}
+	unreserveResident(s.device, s.bytes)
+	s.inner.Release()
+	s.inner = nil
+}
+
+func softLoss(a, b *DeviceBuffer, rows, classes int, withTeacher bool, run func() (*wgpu.Buffer, *wgpu.SoftState, error)) (*DeviceBuffer, *SoftLossState, error) {
+	if err := sameDevice(a, b); err != nil {
+		return nil, nil, err
+	}
+	elements := uint64(rows) * uint64(classes)
+	stateBytes := (elements + uint64(rows)) * 4
+	if withTeacher {
+		stateBytes += elements * 4
+	}
+	if err := reserveResident(a.device, stateBytes); err != nil {
+		return nil, nil, err
+	}
+	out, state, err := run()
+	if err != nil {
+		unreserveResident(a.device, stateBytes)
+		return nil, nil, residentFailure(err)
+	}
+	loss, err := a.wrap(out)
+	if err != nil {
+		unreserveResident(a.device, stateBytes)
+		state.Release()
+		return nil, nil, err
+	}
+	return loss, &SoftLossState{inner: state, device: a.device, bytes: stateBytes}, nil
+}
+
+// RoundedSoftTargetCrossEntropy returns the mean cross-entropy loss, one value,
+// of resident logits [rows,classes] against resident probability rows. Every
+// step is one correctly rounded operation or an exact sum rounded once. The
+// state feeds RoundedSoftTargetCrossEntropyGrad.
+func RoundedSoftTargetCrossEntropy(logits, targets *DeviceBuffer, rows, classes int) (*DeviceBuffer, *SoftLossState, error) {
+	return softLoss(logits, targets, rows, classes, false, func() (*wgpu.Buffer, *wgpu.SoftState, error) {
+		return wgpu.SoftTargetCrossEntropyRounded(logits.inner, targets.inner, rows, classes)
+	})
+}
+
+// RoundedSoftTargetCrossEntropyGrad returns the gradient with respect to the
+// logits, scaled by the one-value upstream gradient.
+func RoundedSoftTargetCrossEntropyGrad(state *SoftLossState, targets, upstream *DeviceBuffer, rows, classes int) (*DeviceBuffer, error) {
+	if state == nil || state.inner == nil {
+		return nil, errors.New("accel: soft-target state was released")
+	}
+	if err := sameDevice(targets, upstream); err != nil {
+		return nil, err
+	}
+	out, err := wgpu.SoftTargetCrossEntropyGradRounded(state.inner, targets.inner, upstream.inner, rows, classes)
+	if err != nil {
+		return nil, residentFailure(err)
+	}
+	return targets.wrap(out)
+}
+
+// RoundedDistillation returns the mean cross-entropy of resident student
+// logits against the softmax of resident teacher logits.
+func RoundedDistillation(student, teacher *DeviceBuffer, rows, classes int) (*DeviceBuffer, *SoftLossState, error) {
+	return softLoss(student, teacher, rows, classes, true, func() (*wgpu.Buffer, *wgpu.SoftState, error) {
+		return wgpu.DistillationRounded(student.inner, teacher.inner, rows, classes)
+	})
+}
+
+// RoundedDistillationGrad returns the gradient with respect to the student's
+// logits, scaled by the one-value upstream gradient.
+func RoundedDistillationGrad(state *SoftLossState, student, teacher, upstream *DeviceBuffer, rows, classes int) (*DeviceBuffer, error) {
+	if state == nil || state.inner == nil {
+		return nil, errors.New("accel: distillation state was released")
+	}
+	if err := sameDevice(student, teacher); err != nil {
+		return nil, err
+	}
+	if err := sameDevice(student, upstream); err != nil {
+		return nil, err
+	}
+	out, err := wgpu.DistillationGradRounded(state.inner, student.inner, teacher.inner, upstream.inner, rows, classes)
+	if err != nil {
+		return nil, residentFailure(err)
+	}
+	return student.wrap(out)
 }
 
 // NewLabelBuffer uploads class indices to device as int32. A negative index or

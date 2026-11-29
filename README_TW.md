@@ -63,6 +63,23 @@ tape.Backward(loss)
 tape.AdamW(1e-3, 1e-2)
 ```
 
+## 用富果抓台股資料
+
+已經在用[富果行情 API](https://developer.fugle.tw) 嗎？把 API 金鑰帶進 Insyra，每個結果都直接是 `DataTable`，在 Go 裡就能篩選、畫圖、建模、回測，不用再轉格式。方法名稱對照富果 Python SDK，`stock.intraday.quote` 就是 `client.Stock.IntradayQuote`：
+
+- **股票**：盤中報價、K 線、成交明細與分價量，任意區間的歷史 K 線、價格統計、全市場快照（漲跌幅與成交排行）、技術指標、除權息等股務事件，以及籌碼資料（三大法人、ETF 持股、董監持股、集保分布）。
+- **期貨選擇權**：盤中商品、契約、報價與 K 線，還有歷史 K 線與每日行情。
+
+```go
+client, err := datafetch.Fugle(datafetch.FugleConfig{APIKey: os.Getenv("FUGLE_API_KEY")})
+bars, err := client.Stock.HistoricalCandles("2330", datafetch.FugleHistoricalCandlesOptions{
+    From: time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC), To: time.Date(2025, 12, 31, 0, 0, 0, 0, time.UTC),
+})
+bars.Show() // date, open, high, low, close, volume, ...
+```
+
+請求頻率限制、方案權限錯誤和超過一年的區間都會自動處理。**[看富果使用說明](/Docs/datafetch.md#fugle)**
+
 ## AI / Agent Skills
 
 這個 repo 內含兩份 **agent skill**：
@@ -179,6 +196,26 @@ CSV 準備 -> DataTable 載入 -> CCL 衍生欄位 -> 排序 -> KPI 彙總 -> �
   ```sh
   go get github.com/HazelnutParadise/insyra/allpkgs@latest
   ```
+
+### 容器映像
+
+每次發版也會發佈一份開箱即用的容器映像，不用安裝 Go 或 Insyra 就能開始做資料分析：
+
+- **內建 Insyra CLI**：容器一啟動就能用 REPL、單行指令和 `.isr` 腳本。
+- **完整的 Go 工具鏈**：可以直接用 `go run .` 建置並執行你自己寫、有用到 Insyra 的 Go 分析程式。
+- **吃得到宿主機的 GPU**：在裝有 NVIDIA、AMD 或 Intel 顯示卡的 Linux 上，`accel` 會替支援的運算加速；沒有 GPU 時一律改用 CPU，結果相同。
+- **一個版本一份映像**：每個 tag 裝的就是那一版的 CLI，日後要重跑分析，也能用同一個版本。
+
+```sh
+# 開啟 REPL，並把目前的資料夾掛到 /work
+docker run --rm -it -v "$PWD":/work ghcr.io/hazelnutparadise/insyra:<版號>
+
+# 用 GPU 跑腳本或你自己的 Go 程式（Linux＋NVIDIA）
+docker run --rm --gpus all -v "$PWD":/work ghcr.io/hazelnutparadise/insyra:<版號> insyra run job.isr
+docker run --rm --gpus all -v "$PWD":/work ghcr.io/hazelnutparadise/insyra:<版號> go run .
+```
+
+tag 規則、GPU 設定，以及哪些主機能把 GPU 交給容器，請見 [Docs/container.md](/Docs/container.md)。
 
 ### 快速範例
 
@@ -307,30 +344,6 @@ insyra split t train 0.8 seed 42 as train test
 
 **您還可以僅用一行代碼在 DataTables 和 CSV 文件之間進行轉換，實現與外部數據源的無縫整合。**
 
-## 錯誤處理（實例級）
-
-`DataList` 與 `DataTable` 均支援用於鏈式操作的實例級錯誤追蹤。使用 `Err()` 可取得該實例最後發生的錯誤（回傳 `*ErrorInfo` 或 `nil`），使用 `ClearErr()` 可清除該錯誤。
-
-範例：
-
-```go
-// DataList 範例
-dl := insyra.NewDataList(1,2,3).Sort().Reverse()
-if err := dl.Err(); err != nil {
-    fmt.Println("Error:", err.Message)
-    dl.ClearErr()
-}
-
-// DataTable 範例（簡示參數）
-dt := insyra.NewDataTable(insyra.NewDataList(1), insyra.NewDataList(2)).SortBy(/*config*/)
-if err := dt.Err(); err != nil {
-    fmt.Println("Error:", err.Message)
-    dt.ClearErr()
-}
-```
-
-更多細節請參閱 **[DataList 文檔](/Docs/DataList.md)** 與 **[DataTable 文檔](/Docs/DataTable.md)**。
-
 ### [Column Calculation Language (CCL)](/Docs/CCL.md)
 
 **Insyra** 提供強大的 **Column Calculation Language (CCL)** 功能，其使用方式就像 Excel 公式一樣直觀！
@@ -377,6 +390,30 @@ err := parquet.ApplyCCL(ctx, "data.parquet", "NEW('total') = A + B + C")
 
 有關 DataTable 方法和功能的完整列表，請參閱 **[DataTable 文檔](https://github.com/HazelnutParadise/insyra/tree/main/Docs/DataTable.md)**。
 
+## 錯誤處理（實例級）
+
+`DataList` 與 `DataTable` 均支援用於鏈式操作的實例級錯誤追蹤。使用 `Err()` 可取得該實例最後發生的錯誤（回傳 `*ErrorInfo` 或 `nil`），使用 `ClearErr()` 可清除該錯誤。
+
+範例：
+
+```go
+// DataList 範例
+dl := insyra.NewDataList(1,2,3).Sort().Reverse()
+if err := dl.Err(); err != nil {
+    fmt.Println("Error:", err.Message)
+    dl.ClearErr()
+}
+
+// DataTable 範例（簡示參數）
+dt := insyra.NewDataTable(insyra.NewDataList(1), insyra.NewDataList(2)).SortBy(/*config*/)
+if err := dt.Err(); err != nil {
+    fmt.Println("Error:", err.Message)
+    dt.ClearErr()
+}
+```
+
+更多細節請參閱 **[DataList 文檔](/Docs/DataList.md)** 與 **[DataTable 文檔](/Docs/DataTable.md)**。
+
 ## 精確小數
 
 數字必須精確的時候，像是金額、利率，或任何 `0.1 + 0.2` 一定要等於 `0.3` 的情境，請使用 [`github.com/TimLai666/go-decimal`](https://github.com/TimLai666/go-decimal)。這是 Insyra 圍繞設計的十進位型別：[`finance`](/Docs/finance.md) 每個函式的傳入與回傳都是它，Parquet 的 `Decimal128` 欄也會讀成它。
@@ -409,14 +446,17 @@ dl := insyra.NewDataList(prices) // 每個價格一格
 | **[plot](/Docs/plot.md)** | 封裝 [go-echarts](https://github.com/go-echarts/go-echarts) 的資料視覺化。 |
 | **[gplot](/Docs/gplot.md)** | 基於 [gonum/plot](https://github.com/gonum/plot) 的靜態圖，快速、免 Chrome、支援函數繪圖。 |
 | **[csvxl](/Docs/csvxl.md)** | 處理 Excel 與 CSV 檔案（例如 CSV 轉 Excel）。 |
+| **[excel](/Docs/excel.md)** | 把 Excel 工作表讀成 `DataTable`，或把 `DataTable` 寫成工作表；獨立於核心之外，不需要 Excel 的程式不會把它編進去。 |
+| **[preprocess](/Docs/preprocess.md)** | 對數值欄位做縮放、對類別欄位做編碼、用訓練資料學到的參數補缺漏值，再套用到測試資料。 |
 | **[parquet](/Docs/parquet.md)** | Apache Parquet 讀寫，與 `DataTable`／`DataList` 深度整合；支援串流、欄位級讀取、CCL 篩選。 |
+| **[arrowipc](/Docs/arrowipc.md)** | 唯讀 Arrow IPC file／Feather V2 結構檢查，支援可取消的 DataTable 分批讀取。 |
 | **[mkt](/Docs/mkt.md)** | 行銷分析：RFM、顧客活躍度指標、購物籃分析。 |
 | **[finance](/Docs/finance.md)** | 高精度定點財務計算：TVM、NPV／IRR、折舊、債券定價、攤還表。 |
 | **[quant](/Docs/quant.md)** | 量化金融策略／回測評估：夏普比率、VaR／CVaR、Sortino／Calmar 比率、最大回撤、年化報酬、市場 Beta／CAPM、歐式選擇權定價與 greeks、隱含波動率、多因子歸因、過擬合機率（CSCV PBO）、通縮夏普比率、walk-forward 驗證、block bootstrap 路徑模擬與百分位帶、均值—變異數投資組合最適化與效率前緣掃描。 |
 | **[quant/ta](/Docs/quant-ta.md)** | 用來檢驗、不是用來相信的技術分析工具：均線、MACD、KD、RSI、布林通道、ATR、成交量與市場廣度指標、轉折點與多空期間、圖形型態、跳空與打散價格的對照組，並附上我們的研究對它們的結論 |
 | **[py](/Docs/py.md)** | 在 Go 中執行 Python，免手動安裝環境；變數雙向傳遞。 |
 | **[pd](/Docs/pd.md)** | 基於 `gpandas` 的 Pandas 風格 `DataFrame` 工具，含 `DataTable` 轉換。 |
-| **[datafetch](/Docs/datafetch.md)** | 輕鬆取得網路資料：Google Maps 商家評論、Yahoo Finance、台灣逆地理編碼，以及 TWSE／TPEx 股票資料。 |
+| **[datafetch](/Docs/datafetch.md)** | 輕鬆取得網路資料：Google Maps 商家評論、Yahoo Finance、富果行情、台灣逆地理編碼，以及 TWSE／TPEx 股票資料。 |
 | **[lpgen](/Docs/lpgen.md)** | 產生線性規劃（LP）模型並輸出 `.lp` 檔。 |
 | **[lp](/Docs/lp.md)** | 使用 [GLPK](https://www.gnu.org/software/glpk/) 的全自動 LP 求解器。 |
 | **[engine](/engine/README.md)** | 匯出部分 Insyra 內部實作，供其他專案重用。 |
