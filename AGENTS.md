@@ -307,7 +307,7 @@ Out-of-scope issues discovered during development, waiting for a decision. Delet
 - **Where**: `go.mod`, `github.com/gorilla/websocket`, reached through `datafetch`
 - **What**: v1.5.3, the newest tag, is inside GO-2026-6278; the fix is only in commit `d67f41855da4` (2024-07-01), so `go.mod` names `v1.5.4-0.20240701034025-d67f41855da4`. The same refresh took `gobwas/ws` to v1.5.0 (GO-2026-6940). The Vulnerability Scan job went red on every branch on 2026-11-27; with these, govulncheck reports no affected module, and `go.mod`'s `go` directive is unchanged.
 - **Suggestion**: move to the next tagged release of `gorilla/websocket` as soon as one exists and drop this entry.
-- **Status**: pending (a pseudo-version is a decision for the owner, as with `excelize`)
+- **Status**: pending (a pseudo-version is a decision for the owner: it trades a tagged release for a fix)
 
 ### [2026-11-07] — the cross-entropy kernels still run each array in one launch
 - **Where**: `accel/internal/wgpu/softmax_ce.go`, `accel/internal/wgpu/soft_ce.go`
