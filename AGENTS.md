@@ -206,6 +206,7 @@ Docs and the changelog are part of a change, not a follow-up. A feature is not d
 - Mark breaking changes the way past release notes do.
 - Skip the entry when nothing user-visible changed: internal refactors, tests, formatting, assets, dependency bumps with no behavioral effect, and OpenSpec bookkeeping.
 - At release time, rename `## Unreleased` to the version number in both files and open a fresh empty `## Unreleased` above it.
+- Before that rename, run `git diff v<previous> -- CHANGELOG.md CHANGELOG_TW.md` and check that only `## Unreleased` changed. A merge between the release lines can put new entries under an already released version, where nobody reads them as new.
 - Also at release time, bump `Version` in [version.go](version.go) in the same change — the startup banner and the CLI `version` command read it, and it does not follow the changelog on its own (v0.3.1 nearly shipped with the banner still saying v0.3.0; it was caught at the PR, not by any check).
 - Archive every OpenSpec change whose work is in the release on `dev` before the release branch is cut. `openspec/changes/` on the release branch holds only work that is not in it.
 - Release only when every CI check is green, on the release PR and on the `main` merge commit it produces. A red check blocks the release until it is fixed or excluded by its own change, including one that fails on every branch.
