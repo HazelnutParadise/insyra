@@ -290,6 +290,12 @@ Out-of-scope issues discovered during development, waiting for a decision. Delet
 - **Suggestion**: `MaximumSharpe` under linear constraints is the homogenised problem of Cornuéjols and Tütüncü (*Optimization Methods in Finance*), which the interior-point solver can take; it is undefined at `NetExposure` 0, so refuse that case. The CLI needs flags for each field. An `Inequalities` field (A w ≤ b) would be additive.
 - **Status**: pending
 
+### [2026-11-29] — the container's GPU passthrough is not checked on a GPU host
+- **Where**: `Dockerfile`, `Docs/container.md`
+- **What**: `release-container-image` was archived for 0.3.6 with this check still open. The image installs the Vulkan loader and Mesa drivers and `Docs/container.md` describes `--gpus all` for NVIDIA and `--device /dev/dri` for AMD and Intel, but no Linux host with a GPU has run the image, so whether `accel` sees the card inside it is not measured. Without a GPU the CLI runs on the CPU, as documented.
+- **Suggestion**: on a Linux host with an NVIDIA card, run `docker run --rm --gpus all ghcr.io/hazelnutparadise/insyra:0.3.6` with a command that prints `accel.devices`, and the same with `--device /dev/dri` on an AMD or Intel card; correct `Docs/container.md` with what is seen.
+- **Status**: pending
+
 ### [2026-11-29] — the gogpu modules held at the versions the GPU suites were run on
 - **Where**: `go.mod`, `github.com/gogpu/wgpu` v0.34.5, `github.com/gogpu/naga` v0.20.4, `github.com/gogpu/gputypes` v0.8.0, `github.com/gogpu/gpucontext` v0.31.3, `github.com/go-webgpu/goffi` v0.6.7 and `github.com/go-webgpu/webgpu` v0.5.5, reached through `accel`
 - **What**: the dependency refresh for 0.3.6 left them where they were. `gogpu/wgpu` v0.35 no longer has the package `hal/allbackends` that `accel/internal/wgpu` imports, so `go get -u ./...` fails, and v0.34.15, the newest v0.34, requires `naga` v0.21.12. Every device result is asserted bit for bit against the host on the M3 and the GT 1030, and the Vulkan fixes of 0.3.6 depend on `naga` v0.20.4, so a newer compiler or backend has to pass those suites on both machines before it ships. None of the six modules has a GitHub advisory.
