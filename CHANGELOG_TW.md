@@ -8,7 +8,7 @@ English: [CHANGELOG.md](CHANGELOG.md)
 
 ## Unreleased
 
-- `accel.RoundedLog1p` 與 `accel.RoundedExpm1` 在常駐陣列上計算 `log(1+x)` 與 `e^x - 1`，結果正確捨入，並且在全部 2^32 個 float32 輸入上與主機逐位元一致，和 `RoundedExp`、`RoundedLog` 一樣。
+## v0.3.6
 
 ### Core
 
@@ -37,21 +37,19 @@ English: [CHANGELOG.md](CHANGELOG.md)
 - `insyra.Name("price")` 把欄位選擇器標成欄名而不是 Excel 式欄位索引，與 0.4 的規則相同。`arrowipc.ReadOptions.Columns` 使用它；這條線上其他的選擇器不變。`isr.Name` 現在回傳同一個型別（`isr.NameSelector` 是 `insyra.NameSelector` 的別名），與 0.4 相同，兩者在 `isr` 和 `arrowipc` 都能用。
 - `ReadExcelSheet`、`ReadExcel`、`DataTable.ToExcel`、`DataTable.WriteExcel`、`ExcelWriteOptions`、`SheetExistsPolicy`、`SheetExistsFail`、`SheetExistsReplace` 與 `ErrSheetExists` 標為棄用，請改用新的 [`excel`](Docs/excel.md) 套件，0.4 會移除。0.4 把 Excel 移出核心，不用 Excel 的程式不會再把 Excel 函式庫編進去。這些名稱目前照常可用（[#453](https://github.com/HazelnutParadise/insyra/issues/453)）。
 - `DataTable.StandardScale`、`MinMaxScale`、`RobustScale`、`MaxAbsScale`、`OneHotEncode`、`LabelEncode`、`OrdinalEncode`，各縮放器、編碼器與補值器型別及其建構函式與選項，以及 `NaNPolicy`、`UnknownPolicy`、`LabelSort`、`ImputationStrategy` 與其常數 標為棄用，改用新的 [`preprocess`](Docs/preprocess.md) 套件，0.4 移除。它們照常運作，CLI 的 `scale`、`encode` 指令仍使用它們（[#453](https://github.com/HazelnutParadise/insyra/issues/453)）。
+- 新增 `DataTable.ColRange(from, to)`，取出從 `from` 到 `to` 的欄，**頭尾都包含**，和 Excel 的 `B:D`、pandas 的 `df.loc[:, "open":"volume"]` 以及 CCL 的 `A:C` 一致。每個邊界可以是欄位字母或整數位置，所以 `ColRange("B", "D")` 與 `ColRange(1, 3)` 是同一個呼叫，`nil` 表示從第一欄開始或到最後一欄為止。每個邊界都必須是表中真正存在的欄，所以和 `SliceCols` 不同，整數等於 `NumCols()` 會是錯誤。遇到無法使用的邊界時，和 `SliceCols` 一樣記錄錯誤並回傳空表。`SliceCols` 仍然不包含 `to`。([#408](https://github.com/HazelnutParadise/insyra/issues/408))
 
 ### CLI
 
 - 修正 Windows 上另一個指令正好在存同一個環境時，這個指令會遺失變數的問題。新的 `state.json` 正在換上去的那一刻，Windows 不讓別人開啟它，指令就會停下來並顯示「程序無法存取檔案，因為檔案正由另一個程序使用」；現在讀取會重試最多兩秒，跟存檔時重試改名一樣。
+- 兩個 session 同時開啟一個新環境時，第二個不會再報 `state.json` 讀不了的錯。以前 `Create` 建立資料夾後才寫入這個檔案，另一個 session 可能讀到寫到一半的檔案；現在檔案出現時就是完整的。
 
 ### `ml` 與 `nn`
 
 - `nn.NewTape` 呼叫時不再立刻為 `math/rand` 建立種子來源，改在第一次有東西從 tape 抽亂數時才建立（`Dropout`、層的隨機初始化）。從不抽亂數的 tape 在 M3 上量測從 13–34 µs、5.7 KB 降到約 0.15–0.65 µs、304 B。每個種子（包括預設種子與零值 `Tape{}`）產生的遮罩與初始權重都和以前相同。（[#536](https://github.com/HazelnutParadise/insyra/issues/536)）
-
 - `nn.Tape.SoftmaxCrossEntropy` 在標籤的 logit 遠大於其他類別時，不再丟掉標籤那一項的梯度：反向以前用 p - 1，margin 超過約 16.6 後在 float32 裡剛好等於 0，其他類別的梯度卻還不是 0，整列梯度就不再加總為 0；現在改用其他類別機率總和的負值。損失也不會在 margin 超過約 36 後被捨入成 0。只有預設精度改變，`PrecisionFloat32Rounded` 不變。（Barron，[arXiv 2610.31642](https://arxiv.org/abs/2610.31642)）
-
 - `nn.Tape.SoftTargetCrossEntropy(logits, targets)` 是對每個樣本一列機率的平均交叉熵（標籤平滑、mixup），`nn.Tape.DistillationLoss(student, teacher)` 是學生 logits 對 `softmax(teacher)` 的交叉熵，老師視為常數。某個 logit 領先超過約 16.6 時梯度仍然準確，學生等於老師時梯度剛好是 0，這是 Barron 描述的兩個數值錯誤（[arXiv 2610.31642](https://arxiv.org/abs/2610.31642)）。只支援主機張量，裝置上的張量會被拒絕。
-
 - `PrecisionFloat32Rounded` 的交叉熵（主機與裝置都是）在標籤領先超過約 16.6 時，不再丟掉標籤的梯度：改為 `upstream/rows` 乘以 `-(o/s)`，`o` 是其他類別指數的精確總和，不再用 `p - 1`。**破壞性變更**：標籤的梯度對每個輸入的位元都不同，這個模式下先前記錄的執行無法重現。此模式的損失不變，在 margin 超過約 16.6 後仍會被捨入成 0。`nn.Tape.Softmax` 的反向也不再以同樣方式丟掉最大機率那一項的梯度。（Barron，[arXiv 2610.31642](https://arxiv.org/abs/2610.31642)）
-
 - `PrecisionFloat32Rounded`：`SoftTargetCrossEntropy` 與 `DistillationLoss` 現在可在裝置與主機上以固定的正確捨入運算序列執行，位元一致，蒸餾採用 Barron 論文的梯度（[arXiv 2610.31642](https://arxiv.org/abs/2610.31642)）。此模式的交叉熵損失改用其他類別指數總和的 `log1p`，不再用總和的 `log`，所以標籤領先超過約 16.6 時損失不再顯示 0。**破壞性變更**：此模式下 `SoftmaxCrossEntropy` 的損失在兩種算法不同之處位元不同，先前在這個模式下記錄的執行無法重現。
 - `Tape.EdgeSum` 可以在 GPU 上跑：用新的 `EdgeTopology.To` 把邊結構搬上去（用完以 `Release` 釋放），輸出和兩個梯度都留在 GPU 上，位元跟 CPU 相同。
 - 新增 `nn.SaveEdgeTopology` 與 `nn.LoadEdgeTopology`，把 `EdgeTopology` 存成有版本的 SafeTensors 檔再讀回來；`EdgeTopology.Equal` 比較兩個邊結構的邊和順序是否完全相同。這樣權重、狀態和 Adam 動量都在 GPU 上的稀疏遞迴網路，可以在新程式裡接著跑，結果逐位元一致。讀檔時先檢查版本、各欄位形狀和每個索引，全部正確才建立物件；GPU 上的邊結構存檔時不需要從 GPU 讀回資料。
@@ -63,9 +61,9 @@ English: [CHANGELOG.md](CHANGELOG.md)
 - 管線、`ColumnTransformer` 與 ONNX 匯出除了已棄用的核心型別，也接受新 `preprocess` 套件的縮放器、編碼器與補值器，兩者匯出的圖完全相同。
 
 ### `stats`
+
 - 新增 `CronbachAlpha(dt, items, opts...)`，計算量表的內部一致性：原始與標準化 alpha、平均題間相關，以及每一題的平均數、標準差、題目與其他題總分的相關（SPSS 的 Corrected Item-Total Correlation、psych 的 `r.drop`）和刪題後 alpha。有缺值的列會整列排除，反向題用 `CronbachAlphaOptions.ReverseScored` 指定，在完整資料上結果與 R 的 `psych::alpha` 一致（[#734](https://github.com/HazelnutParadise/insyra/issues/734)）。
 - `CronbachAlphaResult` 另外提供 alpha 的 Feldt 信賴區間（`CI`，水準由 `CronbachAlphaOptions.ConfidenceLevel` 決定，預設 0.95）與 Guttman lambda 6（`GuttmanLambda6`），兩者都與 R 的 psych（`alpha.ci`、`G6(smc)`）一致（[#734](https://github.com/HazelnutParadise/insyra/issues/734)）。
-
 - `stats.Autocorrelation(series, maxLag)` 估計第 1 到 `maxLag` 階的自相關，結果與 R 的 `acf` 一致，並提供白噪音檢定與對異質變異穩健的檢定（Lo 與 MacKinlay 1988），適合波動會變動的序列，例如日報酬。每一階還附上第 1 階到該階的 Ljung-Box 統計量 `Q`，與 R 的 `Box.test` 一致，以及穩健版本 `QRobust`，也就是各階穩健統計量的平方和（Lobato、Nankervis 與 Savin 2001），並有卡方 p 值 `PQ` 與 `PQRobust`（[#499](https://github.com/HazelnutParadise/insyra/issues/499)）。
 - `stats.RunsTest(series, opts...)` 檢定漲跌順序是否隨機（Wald-Wolfowitz）：計算高於與低於切點（預設 0）的連數，回傳期望連數、`Z` 與 p 值（[#499](https://github.com/HazelnutParadise/insyra/issues/499)）。
 - `stats.Autocorrelation` 與 `stats.VarianceRatio` 現在會拒絕由小數（例如 0.1）組成的常數序列：100 個 0.1 的平均值不是剛好 0.1，以前會對沒有變異的序列回報 `Rho` 0.99 和極小的 p 值。
@@ -77,6 +75,7 @@ English: [CHANGELOG.md](CHANGELOG.md)
 
 - **行為改變**：`quant.BacktestSignal` 現在接受從 -1（完全放空）到 1 的部位；訊號或 `InitialPosition` 小於 0 以前會報錯。放空的報酬是 `-資產報酬 + 2 * 現金報酬`（本金與賣空所得都賺現金利率），新的 `BacktestOptions.BorrowFee` 對放空部位每列收一筆借券費。以前成功的呼叫結果不變（[#499](https://github.com/HazelnutParadise/insyra/issues/499)）。
 - `quant.MomentumPortfolios(table, dateCol, stockCol, returnCol, formation, groups, opts...)` 建立 Jegadeesh 與 Titman 的動能組合：每月依過去 `formation` 個月的報酬把股票排名分組，持有 `Hold` 個月並平均重疊的組合，回傳各組報酬與贏家減輸家的價差，以及各組與價差每月的週轉率（權重先隨報酬漂移再比較，DeMiguel、Garlappi 與 Uppal 2009），可用來扣交易成本（[#499](https://github.com/HazelnutParadise/insyra/issues/499)）。
+- `quant.OptimizePortfolio`、`OptimizePortfolioMoments` 與 `EfficientFrontier` 可以規劃調倉。新目標 `MaximumUtility` 最大化 `μ'w − RiskAversion·w'Σw`，再扣掉從 `CurrentWeights` 換倉的成本（每交易一單位權重花 `TransactionCostRate`）；`MaxTurnover` 限制 `Σ|w − w0|`；`NetExposure` 設定 `Σw`（多空中性的投組設 0）；`MaxGrossExposure`、`MaxLongExposure` 與 `MaxShortExposure` 分別限制總曝險、多頭與空頭曝險；`Equalities` 接受 `LinearConstraint`，用來做產業中性或因子中性。`PortfolioResult` 新增 `Turnover`、`TransactionCost`、`GrossExposure`、`LongExposure` 與 `ShortExposure`，`SharpeRatio` 改為扣掉 `NetExposure · RiskFreeRate`。這類問題用內點法求解，結果和 cvxpy 相差約 1e-11；新欄位都不設的話，權重和以前一樣。`TargetReturn` 或 `RiskFreeRate` 是 `NaN` 或無限大時，現在會回錯，不再回傳 `NaN` 權重（[#708](https://github.com/HazelnutParadise/insyra/issues/708)）。
 
 ### `quant/ta`
 
@@ -98,6 +97,7 @@ English: [CHANGELOG.md](CHANGELOG.md)
 - 新增 `accel.RoundedTanhGrad`，在常駐 GPU 的資料上由 `tanh` 的輸出與上游梯度算出梯度，位元和 `nn` 在 `PrecisionFloat32Rounded` 下於 CPU 算的相同。
 - 在 Windows 上，對常駐 GPU 的大陣列做逐元素運算不會再讓裝置遺失：`tanh`、`exp`、`log`、`expm1`、`log1p`、加法、除法、平方根，以及 `SGD`、`Adam` 的更新，現在分成多次送出，定點數函式每次最多 262,144 個元素，其他最多 2,097,152 個，每次都是獨立的提交。在 Apple M3 上，1677 萬個元素的 `tanh` 一次要 2.85 秒，超過 Windows 約 2 秒就重置 GPU 的上限；在 GT 1030 上，這種大小的張量做一步訓練會回傳 `ErrDeviceLost`。結果不變。
 - `accel.NewKernel`、`Kernel.Bind` 與 `accel.Submit` 可以在 Insyra 張量所在的常駐 `DeviceBuffer` 上執行你自己的 WGSL compute shader，綁定配置與 Insyra 內建 kernel 相同：先是唯讀緩衝區，再來是可讀寫緩衝區，最後是 64 位元組的 uniform。`Bind` 只建一次 bind group，`Submit` 重複使用，每個 dispatch 的參數透過 dynamic offset 從共用的環形緩衝區讀取，所以每次啟動都不需要配置新物件。`Submit` 把所有 dispatch 依序放進同一次提交，並和 Insyra 的常駐運算共用一條佇列，因此兩者之間不需要同步；在 Apple M3 上，168 個 dispatch 一次 `Submit` 花 3.7 毫秒，分成 168 次呼叫則花 23.8 毫秒。`accel.ResidentLimits()` 回報裝置的緩衝區、workgroup 與大小上限，`accel.NewBitsBuffer` 與 `DeviceBuffer.BitsToHost` 能原封不動地搬移索引等 32 位元樣式，`DeviceBuffer.Write`、`WriteBits` 與 `Zero` 會先等前面的 kernel 做完，再就地覆寫緩衝區。Insyra 無法檢查你自己的 kernel，而且 Vulkan 後端不會夾住超出緩衝區尾端的寫入，請自行檢查索引（[#546](https://github.com/HazelnutParadise/insyra/issues/546)）。
+- `accel.RoundedLog1p` 與 `accel.RoundedExpm1` 在常駐陣列上計算 `log(1+x)` 與 `e^x - 1`，結果正確捨入，並且在全部 2^32 個 float32 輸入上與主機逐位元一致，和 `RoundedExp`、`RoundedLog` 一樣。
 
 ### `datafetch`
 
@@ -117,18 +117,23 @@ English: [CHANGELOG.md](CHANGELOG.md)
 - `datafetch.TWCentralBank(cfg)` 從央行開放資料讀兩種台灣無風險利率：`OvernightRate` 是金融業隔夜拆款利率，日資料，從 1991 年起；`DepositRate` 是五大銀行一年期定存固定利率牌告的平均，月資料，從 2001 年起，兩者都有 `Context` 版本。利率照央行公布的年利率百分比，央行檔案缺任何一家銀行的月份利率為 nil（[#690](https://github.com/HazelnutParadise/insyra/issues/690)）。
 
 ### `py`
+
 - **BREAKING（行為）**：回傳的 polars DataFrame 裡的缺值，以及 pandas 的 `pd.NA`，現在會變成 `nil`。過去 polars 和 pandas 會先把整個 DataFrame 轉成 NumPy，而 NumPy 沒有可以缺值的整數，所以 polars 任何欄位的 null 都回成 `NaN`，和單獨回傳同一個 polars Series 時不一樣。polars 的 list、struct 欄位，以及含 `pd.NA` 的 pandas `boolean`、`string` 欄位、`Int64` Series，或旁邊還有其他欄位的 `Int64` 欄位，過去會讓 `insyra.Return` 出錯，struct 欄位則會變成一串浮點數，現在分別回成 slice、map 和 `nil`。polars 本身存的 NaN 值，以及 NumPy 型別 pandas 欄位裡的 NaN，仍然回成 NaN。原本用 `ClearNaNs` 清掉這些值的地方，改用 `ClearNils`。
 
 ### `csvxl`
+
 - `SheetNames` 標為棄用，請改用 `excel.SheetNames`（同一個函式），0.4 會移除。
 
 ### `excel`
+
 - 新增 `excel` 套件，可把活頁簿的工作表讀成 `DataTable`，也可把 `DataTable` 寫成工作表，API 與 0.4 相同。`excel.Read(path, opts...)` 與 `excel.ReadFrom(r, opts...)` 接受一個選用的 `ReadOptions`（`Sheet`，留空代表第一個工作表、`NoHeaderRow`、`HasRowNames`、`RawStrings`），沒設 `RawStrings` 時會像讀 CSV 一樣判斷欄位型別；`excel.Write(dt, path, opts...)` 與 `excel.WriteTo(dt, w, opts...)` 接受一個選用的 `WriteOptions`（`Sheet`、`NoHeaderRow`、`HasRowNames`、`IfSheetExists`），預設會寫出欄名列；`excel.SheetNames(path)` 列出活頁簿的工作表。給超過一個選項值或傳入 nil 表格都會回傳錯誤（[#453](https://github.com/HazelnutParadise/insyra/issues/453)）。
 
 ### `preprocess`
+
 - 新增 `preprocess` 套件，收納可擬合的前處理步驟，API 與 0.4 相同：`StandardScale(dt, cols...)`、`MinMaxScale(dt, min, max, cols...)`、`RobustScale`、`MaxAbsScale` 與各自的 `New…Scaler` 建構函式，`OneHotEncode(dt, opts)`、`LabelEncode(dt, opts)`、`OrdinalEncode(dt, opts)`（`LabelEncodeOptions`、`OrdinalEncodeOptions` 在這裡叫 `LabelOptions`、`OrdinalOptions`），以及 `SimpleImputer`。選欄位用 0.4 的規則：單純字串是 Excel 式欄位索引，欄名寫成 `insyra.Name("price")`；核心方法則會先把單純字串當欄名找。很大的浮點數類別在 one-hot 欄名裡保留完整位數（`price_1500000`，核心方法寫成 `price_1.5e+06`）。核心型別存成 JSON 的縮放器可以載入 `preprocess` 型別，轉換結果相同。詳見 [Docs/preprocess.md](Docs/preprocess.md)（[#453](https://github.com/HazelnutParadise/insyra/issues/453)）。
 
 ### `parquet`
+
 - 新增 `ExplainFilterWithCCL` 與 `ExplainApplyCCL`：只看檔案的中繼資料和式子，就能知道 `FilterWithCCL` 和 `ApplyCCL` 的每一句會怎麼跑，包括是一批批處理還是要把整欄載進記憶體、原因是什麼、會讀哪些欄、留哪些欄、要讀幾遍檔案，以及留在記憶體的欄大約多大。`CCLPlan` 有 `String()` 與 `Show()`（[#415](https://github.com/HazelnutParadise/insyra/issues/415)）。
 - `FilterWithCCL` 可以多傳一個 `FilterWithCCLOptions`。`MaxRows` 會在第一個超出上限的列停止讀取，回傳 `nil` 和符合 `ErrCCLRowLimit` 的錯誤；`RefuseWholeColumns` 會讓需要載入整欄的式子回傳符合 `ErrCCLWholeColumnsRefused` 的錯誤，計畫已經看得出來時，連一筆資料都不會讀。傳入 nil context 時，`FilterWithCCL` 與 `ApplyCCL` 改為回傳錯誤，不再 panic（[#415](https://github.com/HazelnutParadise/insyra/issues/415)）。
 - `Read` 讀取有欄位但沒有列的檔案時，會回傳同樣欄位、沒有列的表格。過去 `Read` 會多出一列 `nil`，因為空欄位被當成只含一個 `nil` 的清單（[#415](https://github.com/HazelnutParadise/insyra/issues/415)）。
@@ -195,7 +200,6 @@ English: [CHANGELOG.md](CHANGELOG.md)
 - 巢狀超過 32 層 `[]any` 的值，不再因為只有很深的葉子不同，就在 `Count` 與查找時被當成同一個值；超過深度限制後，容器以位址識別，所以這種值的另一份複本是不同的值。原本能用的行為不變，因為 `Count` 在 v0.3.2 對這類值會 panic。
 - 把包含自己的 slice 用 `Append` 放進清單後，`Show` 印出它、或 `stats` 函式拒絕它時，不再因 stack overflow 讓程式結束，這種儲存格改以型別顯示。其他儲存格的顯示不變。
 - 編碼偵測對相同的位元組給出相同的答案。chardet 的辨識器平手時，例如 24 位元組的 Big5 CSV，過去每次呼叫可能被判成 Shift_JIS、GB18030 或 Big5；現在平手時依編碼名稱決定。低信心猜測的處理方式不變。
-- 新增 `DataTable.ColRange(from, to)`，取出從 `from` 到 `to` 的欄，**頭尾都包含**，和 Excel 的 `B:D`、pandas 的 `df.loc[:, "open":"volume"]` 以及 CCL 的 `A:C` 一致。每個邊界可以是欄位字母或整數位置，所以 `ColRange("B", "D")` 與 `ColRange(1, 3)` 是同一個呼叫，`nil` 表示從第一欄開始或到最後一欄為止。每個邊界都必須是表中真正存在的欄，所以和 `SliceCols` 不同，整數等於 `NumCols()` 會是錯誤。遇到無法使用的邊界時，和 `SliceCols` 一樣記錄錯誤並回傳空表。`SliceCols` 仍然不包含 `to`。([#408](https://github.com/HazelnutParadise/insyra/issues/408))
 
 ### CLI
 
@@ -215,7 +219,6 @@ English: [CHANGELOG.md](CHANGELOG.md)
 - 所有接受數字的指令參數，現在也可以填數字變數的名稱：`sample frac f`、`kmeans … k`、`shift x n`、`ttest … mu`、`quant` 各形式等，會使用該變數的值；過去填非數字的名稱會報錯。數字變數可由 `sum`、`mean`、`median`、`mode`、`stdev`、`var`、`min`、`max`、`range` 結尾加上 `as <var>` 產生（照常印出結果，只有寫了 `as` 才存下），並可用 `show <var>` 顯示。能解析成數字的字串仍視為數字，所以原本能用的寫法意義不變。
 - 兩個 `insyra` 指令同時使用同一個環境時，不會再互相蓋掉對方的變數。過去存檔會把自己手上那份 `state.json` 整份寫回去，後存的就吃掉先存的；現在只把自己這個指令新增、修改、刪除的部分，疊在存檔當下檔案裡的內容上，過程只用一個很短的鎖和各自獨立的暫存檔。指令之間不會因此排隊等待。
 - `state.json` 讀不了（被截斷、手動改成不合法的 JSON）時，指令現在會停下來並報錯，錯誤訊息指出檔名。以前指令會拿一份空的變數去跑，存檔時把檔案整個蓋掉，環境裡所有變數就此消失；`env open` 還會把前一個環境的變數帶進剛打開的環境。現在什麼都不執行，檔案維持原樣，可以讓你修復。完全沒有 `state.json` 的環境仍然從空的開始。
-- 兩個 session 同時開啟一個新環境時，第二個不會再報 `state.json` 讀不了的錯。以前 `Create` 建立資料夾後才寫入這個檔案，另一個 session 可能讀到寫到一半的檔案；現在檔案出現時就是完整的。
 - 修正 Windows 上兩個指令同時儲存同一個環境時會遺失變數。Windows 在鎖檔正被另一個程序刪除時，建立鎖檔回報的是「存取被拒」而不是「已存在」，儲存因此直接放棄而不是等待。Windows 在另一個讀取剛好開著 `state.json` 的瞬間也會拒絕取代它；儲存現在會重試這個改名最多兩秒，不再直接失敗。
 
 ### `ml` 與 `nn`
@@ -245,16 +248,6 @@ English: [CHANGELOG.md](CHANGELOG.md)
 - 新增 `TWStockClient.MonthlyRevenue(year, month, market)`，從公開資訊觀測站的彙總頁讀取所有上市櫃公司的月營收（與累計營收），2003 年 1 月起，每頁一次請求，回傳數值已轉型的資料表。`PageDate` 是整頁的出表日期，不是各公司公告日（[#435](https://github.com/HazelnutParadise/insyra/issues/435)）。
 - 新增 `datafetch.FinMind(cfg)`，連到 [FinMind](https://finmindtrade.com)，一次請求就能拿到一檔證券的整段歷史。`FinMindClient.Dataset(name, dataID, from, to)` 把任何資料集回傳成數值已轉型的資料表，欄位照 FinMind 原樣。超過請求上限（`ErrFinMindLimit`）與方案權限不足（`ErrFinMindLevel`）可以和其他錯誤分辨，而且不會重試（[#433](https://github.com/HazelnutParadise/insyra/issues/433)）。
 - 新增 `datafetch.JPX(cfg)` 與 `JPXClient.InvestorTypes(from, to, unit)`，讀取日本交易所集團每週的投資部門別売買状況（2016 年起）：每週、每個市場、14 個投資人類別各一列，單位為千日圓或千股。舊的 `.xls` 與 2026 年 9 月起每週一份的 `.xlsx` 都能讀，並處理假日週與跨年週。數字在下一週的第四個營業日公布（[#468](https://github.com/HazelnutParadise/insyra/issues/468)）。
-- `datafetch.Fugle(cfg)` 透過 `client.Stock` 讀取富果行情 API 的台股資料：`HistoricalCandles`（超過一年的區間自動切段）、`IntradayCandles`、`IntradayQuote`、`IntradayTrades`、`IntradayVolumes`、`IntradayTickers`，各有 `Context` 版本，以及 `ErrFugleAuth`、`ErrFuglePlan`、`ErrFugleThrottled` 三種錯誤。設定是最後一個可省略的 `...Options` 參數（`HistoricalCandles("2330")` 用預設值），股票清單、成交明細、分價量的表格固定保留文件列的欄位，API 沒給的欄位是空值（[#440](https://github.com/HazelnutParadise/insyra/issues/440)）。
-- `datafetch.Fugle` 的 `client.FutOpt` 讀取富果的盤中期貨選擇權資料：`IntradayProducts`、`IntradayTickers`、`IntradayTicker`、`IntradayQuote`、`IntradayCandles`、`IntradayTrades`、`IntradayVolumes`，各有 `Context` 版本（[#440](https://github.com/HazelnutParadise/insyra/issues/440)）。
-- `client.FutOpt.HistoricalCandles` 與 `client.FutOpt.HistoricalDaily` 讀取富果的歷史期貨選擇權資料：單一合約或連續合約的 K 線（超過一年的區間自動切段），以及某商品單一交易日、每個合約一列的日行情（[#440](https://github.com/HazelnutParadise/insyra/issues/440)）。
-- `client.Stock.HistoricalStats` 回傳個股的價格統計（52 週高低、當日漲跌與成交量），`SnapshotQuotes`、`SnapshotMovers`、`SnapshotActives` 回傳整個市場此刻的報價、漲跌幅排行與成交活躍排行（需要開發者或進階方案）。市場現在是有型別的 `FugleMarket`，`FugleIntradayTickersOptions.Market` 也是（[#440](https://github.com/HazelnutParadise/insyra/issues/440)）。
-- `datafetch.Fugle` 的 `client.Stock.IntradayTicker` 回傳個股當日基本資料（一列）：名稱、產業別、證券別、參考價、漲跌停價、現沖與平盤下融券借券資格、注意股與處置股標記、證券狀態與交易單位（[#440](https://github.com/HazelnutParadise/insyra/issues/440)）。
-- `datafetch.Fugle` 的 `client.Stock.TechnicalSMA`、`TechnicalRSI`、`TechnicalKDJ`、`TechnicalMACD`、`TechnicalBB` 回傳富果替個股算好的技術指標（均線、RSI、KD、MACD、布林通道），各有 `Context` 版本；K 線週期與指標週期必填，`FugleTechnicalOptions{From, To}` 可指定日期範圍（[#440](https://github.com/HazelnutParadise/insyra/issues/440)）。
-- `datafetch.Fugle` 的 `client.Stock.CorporateActionsDividends`、`CorporateActionsCapitalChanges`、`CorporateActionsListingApplicants` 回傳某日起的除權息、資本變動（面額變更、減資、ETF 分割）與申請上市櫃資料，各有 `Context` 版本（需要開發者或進階方案）（[#440](https://github.com/HazelnutParadise/insyra/issues/440)）。
-- `datafetch.Fugle` 的 `client.Stock.OwnershipETFHoldings`、`OwnershipInstitutionalTrades`、`OwnershipDirectorHoldings`、`OwnershipTDCCDistribution` 以長表格回傳 ETF 每日持股、三大法人每日買賣超、董監經理人每月持股與集保股權分散表，各有 `Context` 版本；一年以上的區間會自動切段再接起來（需要開發者或進階方案）（[#440](https://github.com/HazelnutParadise/insyra/issues/440)）。
-- `datafetch.Fugle` 的 `client.Stock.Stream()` 與 `client.FutOpt.Stream()` 連上富果的 WebSocket 即時串流（成交、K 線、五檔、綜合報價、指數）：用 `Subscribe`、`Unsubscribe` 依頻道與代號訂閱，從 `Messages()` 收資料，`Collect` 可直接收成表格。斷線會自動重連並重新訂閱；讀得太慢時丟掉最舊的訊息（`Dropped()` 計數），不卡住連線（[#440](https://github.com/HazelnutParadise/insyra/issues/440)）。
-- 富果串流的 `Subscribe`、`Unsubscribe` 已經收到回覆時，如果連線同一瞬間斷掉，可能回報連線中斷。現在會採用已收到的回覆。
 
 ### `stats`
 
@@ -354,7 +347,6 @@ English: [CHANGELOG.md](CHANGELOG.md)
 - `quant.ForwardOptions` 新增 `NoNeweyWest`，可在 `EventStudy` 與 `SignalBuckets` 關掉 Newey-West 校正。月序列的 t 檢定此時用 lag 0，變異數除以月數，等同 linearmodels 的 `cov_type="unadjusted"`、`debiased=False`，與除以少一的 `stats.SingleSampleTTest` 不同。`NeweyWestLag` 為 0 代表自動、正數為指定 lag，負數會回錯，`NoNeweyWest` 與非 0 的 `NeweyWestLag` 並用也會回錯。
 - 新增 `quant.FamaMacBeth(table, dateCol, returnCol, charCols, opts)`，對 `QuantileSort` 用的同一種長表格做 Fama-MacBeth 迴歸：每天把報酬對截距與各特徵做一次橫斷面迴歸，再用 Newey-West t 檢定每個係數的時間平均，可以看出某個特徵在控制其他特徵後還能不能解釋報酬。`NeweyWestLag` 為 0 時自動選落後期數，正數照給的值用，負數會回傳錯誤；`NoNeweyWest` 設為 true 則不做自我相關校正（落後期數 0，變異數除以 T，與 `stats.SingleSampleTTest` 除以 T-1 不同），不能和非 0 的 `NeweyWestLag` 一起用。選項還有 `MinObservations`（至少 k+2）與 `Standardize`（每天轉成 z 分數）。特徵欄位若叫 `date`、`intercept`、`r2` 或 `count`，或就是日期欄、報酬欄，會回傳錯誤，日期欄與報酬欄指到同一欄、日期不是字串、`time.Time`、布林、整數、浮點數，或底層型別為這些的自訂型別也一樣，所以 `Daily` 一定是文件寫的那些欄位。個股太少或特徵共線的日子會列進 `Skipped`，不會讓整個呼叫失敗。係數與標準誤和 Python `linearmodels.FamaMacBeth` 用 Bartlett kernel、`debiased=False` 時一致；p 值用自由度 T-1 的 t 分配，linearmodels 則用常態分配。
 - 新增 `quant.AbnormalReturns(prices, events, dates, opts)`，看事件（財報、除息日、月營收公布）前後每一天，個股比它平常的走法高了或低了多少。平常的走法可以是大盤當天的報酬（`AbnormalMarketAdjusted`），也可以是用事件前的 `EstimationWindow` 配出來的 alpha + beta × 大盤報酬（`AbnormalMarketModel`，另需 `MinEstimation`，沒有預設值）；`EventWindow` 決定要看哪幾天。回傳每個相對日的平均異常報酬與累積異常報酬（CAR）、跨事件的 t 檢定與雙尾 p 值，以及每個事件一列的 `CARs` 表。事件所需的任一列缺股價或大盤指數，整個事件會被剔除並計入 `Missing`，所以每一天用的都是同一批事件；同一檔股票的估計期若落在另一個事件的事件窗內，那幾列不會拿來配模型。同一天發生的事件並不獨立，t 檢定可能太容易拒絕，要處理這點時仍用 `EventStudy`。Patell、BMP 與 Kolari-Pynnonen 檢定未實作。屬於 [#478](https://github.com/HazelnutParadise/insyra/issues/478)。
-- `quant.OptimizePortfolio`、`OptimizePortfolioMoments` 與 `EfficientFrontier` 可以規劃調倉。新目標 `MaximumUtility` 最大化 `μ'w − RiskAversion·w'Σw`，再扣掉從 `CurrentWeights` 換倉的成本（每交易一單位權重花 `TransactionCostRate`）；`MaxTurnover` 限制 `Σ|w − w0|`；`NetExposure` 設定 `Σw`（多空中性的投組設 0）；`MaxGrossExposure`、`MaxLongExposure` 與 `MaxShortExposure` 分別限制總曝險、多頭與空頭曝險；`Equalities` 接受 `LinearConstraint`，用來做產業中性或因子中性。`PortfolioResult` 新增 `Turnover`、`TransactionCost`、`GrossExposure`、`LongExposure` 與 `ShortExposure`，`SharpeRatio` 改為扣掉 `NetExposure · RiskFreeRate`。這類問題用內點法求解，結果和 cvxpy 相差約 1e-11；新欄位都不設的話，權重和以前一樣。`TargetReturn` 或 `RiskFreeRate` 是 `NaN` 或無限大時，現在會回錯，不再回傳 `NaN` 權重（[#708](https://github.com/HazelnutParadise/insyra/issues/708)）。
 
 ### `quant/ta`
 

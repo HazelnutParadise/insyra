@@ -206,6 +206,7 @@ Docs and the changelog are part of a change, not a follow-up. A feature is not d
 - Mark breaking changes the way past release notes do.
 - Skip the entry when nothing user-visible changed: internal refactors, tests, formatting, assets, dependency bumps with no behavioral effect, and OpenSpec bookkeeping.
 - At release time, rename `## Unreleased` to the version number in both files and open a fresh empty `## Unreleased` above it.
+- Before that rename, run `git diff v<previous> -- CHANGELOG.md CHANGELOG_TW.md` and check that only `## Unreleased` changed. A merge between the release lines can put new entries under an already released version, where nobody reads them as new.
 - Also at release time, bump `Version` in [version.go](version.go) in the same change — the startup banner and the CLI `version` command read it, and it does not follow the changelog on its own (v0.3.1 nearly shipped with the banner still saying v0.3.0; it was caught at the PR, not by any check).
 - Archive every OpenSpec change whose work is in the release on `dev` before the release branch is cut. `openspec/changes/` on the release branch holds only work that is not in it.
 - Release only when every CI check is green, on the release PR and on the `main` merge commit it produces. A red check blocks the release until it is fixed or excluded by its own change, including one that fails on every branch.
@@ -290,6 +291,12 @@ Out-of-scope issues discovered during development, waiting for a decision. Delet
 - **Suggestion**: `MaximumSharpe` under linear constraints is the homogenised problem of Cornuéjols and Tütüncü (*Optimization Methods in Finance*), which the interior-point solver can take; it is undefined at `NetExposure` 0, so refuse that case. The CLI needs flags for each field. An `Inequalities` field (A w ≤ b) would be additive.
 - **Status**: pending
 
+### [2026-11-29] — the container's GPU passthrough is not checked on a GPU host
+- **Where**: `Dockerfile`, `Docs/container.md`
+- **What**: `release-container-image` was archived for 0.3.6 with this check still open. The image installs the Vulkan loader and Mesa drivers and `Docs/container.md` describes `--gpus all` for NVIDIA and `--device /dev/dri` for AMD and Intel, but no Linux host with a GPU has run the image, so whether `accel` sees the card inside it is not measured. Without a GPU the CLI runs on the CPU, as documented.
+- **Suggestion**: on a Linux host with an NVIDIA card, run `docker run --rm --gpus all ghcr.io/hazelnutparadise/insyra:0.3.6` with a command that prints `accel.devices`, and the same with `--device /dev/dri` on an AMD or Intel card; correct `Docs/container.md` with what is seen.
+- **Status**: pending
+
 ### [2026-11-29] — the gogpu modules held at the versions the GPU suites were run on
 - **Where**: `go.mod`, `github.com/gogpu/wgpu` v0.34.5, `github.com/gogpu/naga` v0.20.4, `github.com/gogpu/gputypes` v0.8.0, `github.com/gogpu/gpucontext` v0.31.3, `github.com/go-webgpu/goffi` v0.6.7 and `github.com/go-webgpu/webgpu` v0.5.5, reached through `accel`
 - **What**: the dependency refresh for 0.3.6 left them where they were. `gogpu/wgpu` v0.35 no longer has the package `hal/allbackends` that `accel/internal/wgpu` imports, so `go get -u ./...` fails, and v0.34.15, the newest v0.34, requires `naga` v0.21.12. Every device result is asserted bit for bit against the host on the M3 and the GT 1030, and the Vulkan fixes of 0.3.6 depend on `naga` v0.20.4, so a newer compiler or backend has to pass those suites on both machines before it ships. None of the six modules has a GitHub advisory.
@@ -300,7 +307,7 @@ Out-of-scope issues discovered during development, waiting for a decision. Delet
 - **Where**: `go.mod`, `github.com/gorilla/websocket`, reached through `datafetch`
 - **What**: v1.5.3, the newest tag, is inside GO-2026-6278; the fix is only in commit `d67f41855da4` (2024-07-01), so `go.mod` names `v1.5.4-0.20240701034025-d67f41855da4`. The same refresh took `gobwas/ws` to v1.5.0 (GO-2026-6940). The Vulnerability Scan job went red on every branch on 2026-11-27; with these, govulncheck reports no affected module, and `go.mod`'s `go` directive is unchanged.
 - **Suggestion**: move to the next tagged release of `gorilla/websocket` as soon as one exists and drop this entry.
-- **Status**: pending (a pseudo-version is a decision for the owner, as with `excelize`)
+- **Status**: pending (a pseudo-version is a decision for the owner: it trades a tagged release for a fix)
 
 ### [2026-11-07] — the cross-entropy kernels still run each array in one launch
 - **Where**: `accel/internal/wgpu/softmax_ce.go`, `accel/internal/wgpu/soft_ce.go`
