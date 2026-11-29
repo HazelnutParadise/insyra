@@ -2,7 +2,7 @@
 #
 # GO_IMAGE is pinned by digest in the release workflow; the default is for a
 # local build only.
-ARG GO_IMAGE=golang:1.26.10-trixie
+ARG GO_IMAGE=golang:1.26.11-trixie
 
 # Cross-compile on the build machine's own architecture: insyra has no cgo, and
 # goffi loads libvulkan.so.1 with dlopen even under CGO_ENABLED=0.

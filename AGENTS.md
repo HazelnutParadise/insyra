@@ -290,6 +290,12 @@ Out-of-scope issues discovered during development, waiting for a decision. Delet
 - **Suggestion**: `MaximumSharpe` under linear constraints is the homogenised problem of Cornuéjols and Tütüncü (*Optimization Methods in Finance*), which the interior-point solver can take; it is undefined at `NetExposure` 0, so refuse that case. The CLI needs flags for each field. An `Inequalities` field (A w ≤ b) would be additive.
 - **Status**: pending
 
+### [2026-11-29] — the gogpu modules held at the versions the GPU suites were run on
+- **Where**: `go.mod`, `github.com/gogpu/wgpu` v0.34.5, `github.com/gogpu/naga` v0.20.4, `github.com/gogpu/gputypes` v0.8.0, `github.com/gogpu/gpucontext` v0.31.3, `github.com/go-webgpu/goffi` v0.6.7 and `github.com/go-webgpu/webgpu` v0.5.5, reached through `accel`
+- **What**: the dependency refresh for 0.3.6 left them where they were. `gogpu/wgpu` v0.35 no longer has the package `hal/allbackends` that `accel/internal/wgpu` imports, so `go get -u ./...` fails, and v0.34.15, the newest v0.34, requires `naga` v0.21.12. Every device result is asserted bit for bit against the host on the M3 and the GT 1030, and the Vulkan fixes of 0.3.6 depend on `naga` v0.20.4, so a newer compiler or backend has to pass those suites on both machines before it ships. None of the six modules has a GitHub advisory.
+- **Suggestion**: take `wgpu` v0.34.15 with `naga` v0.21.12 first, run `INSYRA_ACCEL_GPU_TESTS=1 go test ./accel/... ./nn/...` on the M3 and on the GT 1030, then port `accel/internal/wgpu` to v0.35 as its own change.
+- **Status**: pending
+
 ### [2026-11-28] — `gorilla/websocket` pinned to an untagged commit for an advisory
 - **Where**: `go.mod`, `github.com/gorilla/websocket`, reached through `datafetch`
 - **What**: v1.5.3, the newest tag, is inside GO-2026-6278; the fix is only in commit `d67f41855da4` (2024-07-01), so `go.mod` names `v1.5.4-0.20240701034025-d67f41855da4`. The same refresh took `gobwas/ws` to v1.5.0 (GO-2026-6940). The Vulnerability Scan job went red on every branch on 2026-11-27; with these, govulncheck reports no affected module, and `go.mod`'s `go` directive is unchanged.
@@ -314,12 +320,6 @@ Out-of-scope issues discovered during development, waiting for a decision. Delet
 - **Suggestion**: one WebGPU handle per adapter, buffers and queues per handle, `To(cards[i])` choosing the card, and a gated multi-card test on a host that has two. Data-parallel training across cards (gradient synchronisation) is a separate, larger change.
 - **Status**: pending
 
-### [2026-10-20] — `excelize` pinned to an untagged commit for two advisories
-- **Where**: `go.mod`, `github.com/xuri/excelize/v2`, reached through `ReadExcel`, `ReadExcelSheet`, `DataTable.WriteExcel` and `csvxl.AppendCsvToExcel`
-- **What**: v2.11.0, the newest tag, is inside GO-2026-6689 (a panic and memory exhaustion from an unbounded CFB stream allocation) and GO-2026-6688 (mutually referencing array formulas recurse until the stack overflows); govulncheck traces both to these four functions, and the Vulnerability Scan job went red on every branch. The fixes are on the module's `master` and in no tag, so `go.mod` names the commit `v2.11.1-0.20261020033641-611b222fd8f7`. `govulncheck ./...` reports 0 affected vulnerabilities with it, `go.mod`'s `go` directive is unchanged, and the root and `csvxl` tests pass.
-- **Suggestion**: move to the next tagged release (v2.11.1 or later) as soon as it exists and drop this entry. Until then the dependency refresh before a release must not step back to v2.11.0.
-- **Status**: pending (a pseudo-version is a decision for the owner: it trades a tagged release for a fix)
-
 ### [2026-10-17] — remove `py.RunCodeWithTimeout` in 0.4
 - **Where**: `py/py.go`
 - **What**: `RunCodeWithTimeout` is marked Deprecated on this line (`RunCodeContext` with `context.WithTimeout` is the same call). `0.4` has no such function.
@@ -328,7 +328,7 @@ Out-of-scope issues discovered during development, waiting for a decision. Delet
 
 ### [2026-10-10] — `chromedp` held at v0.16.0
 - **Where**: `go.mod`, `github.com/chromedp/chromedp` and the `cdproto` it requires, reached through `github.com/go-echarts/snapshot-chromedp` v0.0.5, which `plot.SavePNG` uses
-- **What**: v0.16.0 is the newest `chromedp` insyra can take. v0.17.0 through v0.19.1 declare `go 1.27`. v0.20.0 and v0.20.1 declare `go 1.25` but change `chromedp.Run`, `FullScreenshot` and the query options to a generic API, so `snapshot-chromedp` v0.0.5, its newest release, no longer compiles (`too many arguments in call to chromedp.Run`, `undefined: chromedp.ByQuery`). Measured on 2026-10-10: a bar chart saved through `plot.SavePNG` with `chromedp` v0.12.1 and with v0.16.0 produced byte-identical PNGs.
+- **What**: v0.16.0 is the newest `chromedp` insyra can take. v0.17.0 through v0.19.1 declare `go 1.27`. v0.20.0 and v0.20.1 declare `go 1.25` but change `chromedp.Run`, `FullScreenshot` and the query options to a generic API, so `snapshot-chromedp` v0.0.5, its newest release, no longer compiles (`too many arguments in call to chromedp.Run`, `undefined: chromedp.ByQuery`). Measured on 2026-10-10: a bar chart saved through `plot.SavePNG` with `chromedp` v0.12.1 and with v0.16.0 produced byte-identical PNGs. Checked again on 2026-11-29 for the 0.3.6 refresh: `chromedp` v0.24.0 still does not compile with `snapshot-chromedp` v0.0.5, still its newest release.
 - **Suggestion**: take `chromedp` v0.20 or later once `snapshot-chromedp` releases a version that compiles against it, and compare `plot.SavePNG` output before and after, as above.
 - **Status**: pending
 

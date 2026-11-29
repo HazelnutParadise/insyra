@@ -201,7 +201,7 @@ func TestRepeatedFieldNamesAreRenamed(t *testing.T) {
 	}
 }
 
-// buffer_limits.go watches the reads arrow-go v18.8.0's FileReader makes. A
+// buffer_limits.go watches the reads arrow-go v18.9.0's FileReader makes. A
 // different version may read in another order, so moving to one means
 // checking that code against it and changing this version. go test's build
 // information does not list dependencies, so go.mod is read instead.
@@ -213,7 +213,7 @@ func TestArrowGoVersionTheReadWatcherWasCheckedAgainst(t *testing.T) {
 	for _, line := range strings.Split(string(mod), "\n") {
 		fields := strings.Fields(line)
 		if len(fields) >= 2 && fields[0] == "github.com/apache/arrow-go/v18" {
-			if fields[1] != "v18.8.0" {
+			if fields[1] != "v18.9.0" {
 				t.Fatalf("arrow-go is %s; check buffer_limits.go against it, then update this test", fields[1])
 			}
 			return
