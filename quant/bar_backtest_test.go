@@ -281,14 +281,14 @@ func TestBacktestBarsFlipCostIsSplitBetweenTrades(t *testing.T) {
 	}
 }
 
-// A trade that grows is entered at the size-weighted price, and a trade held
-// from InitialPosition starts at the open of row 0.
+// A trade that grows is entered at the average price of the units it bought,
+// and a trade held from InitialPosition starts at the open of row 0.
 func TestBacktestBarsTradeEntryPrice(t *testing.T) {
 	res := runBars(t, []float64{0.5, 1, 1, 0, 0}, []bar{flat(100), flat(110), flat(120), flat(90), flat(90)})
 	if len(res.TradeLog) != 1 {
 		t.Fatalf("trade log: %+v", res.TradeLog)
 	}
-	wantTrade(t, res.TradeLog[0], Trade{EntryRow: 0, ExitRow: 3, EntryPrice: 105, ExitPrice: 90, Position: 1, Exit: ExitSignal, Return: 90.0/105 - 1})
+	wantTrade(t, res.TradeLog[0], Trade{EntryRow: 0, ExitRow: 3, EntryPrice: 1 / (0.5/100 + 0.5/110), ExitPrice: 90, Position: 1, Exit: ExitSignal, Return: 90*(0.5/100+0.5/110) - 1})
 
 	// Reduced from 1 to 0.5 at 110, then closed at 90: half gains 10%, half loses 10%.
 	res = runBars(t, []float64{1, 0.5, 0, 0}, []bar{flat(100), flat(110), flat(90), flat(90)})
@@ -336,5 +336,26 @@ func TestBacktestBarsRefusesBadInput(t *testing.T) {
 	}
 	if _, err := BacktestSignal(prices(1), prices(0), BacktestOptions{FundingRates: prices(0, 0)}); err == nil {
 		t.Error("BacktestSignal: FundingRates of the wrong length is accepted")
+	}
+}
+
+// Sizes are shares of the portfolio, so a trade that adds at a new price
+// buys fewer units there: its average cost weighs each lot by units, and its
+// return is the profit over everything it paid for. Half at 100 and half at
+// 120, closed at 120, makes 0.5*0.2 = 0.1 on a cost of 1.
+func TestBacktestBarsTradeAveragesByUnits(t *testing.T) {
+	res := runBars(t, []float64{0.5, 1, 1}, []bar{flat(100), flat(120), flat(120)})
+	wantTrade(t, res.TradeLog[0], Trade{EntryRow: 0, ExitRow: 2, EntryPrice: 1 / (0.5/100 + 0.5/120), ExitPrice: 120, Position: 1, Exit: ExitEndOfData, Return: 0.1})
+
+	// 1 at 100, half sold at 110 (+0.05), half bought back at 120, ended at
+	// 120: the held half gains 0.1 and the new half nothing, 0.15 on a cost of 1.5.
+	res = runBars(t, []float64{1, 0.5, 1, 1}, []bar{flat(100), flat(110), flat(120), flat(120)})
+	wantTrade(t, res.TradeLog[0], Trade{EntryRow: 0, ExitRow: 3, EntryPrice: 1.5 / (1.0/100 + 0.5/120), ExitPrice: 120, Position: 1.5, Exit: ExitEndOfData, Return: 0.1})
+
+	// A fraction stop after an add is taken from the average cost of what is
+	// held, 1/(0.005+0.5/120) = 109.09, so a 5% stop sits at 103.64.
+	res = runBars(t, []float64{0.5, 1, 1}, []bar{flat(100), flat(120), {120, 120, 103, 104}}, BacktestBarsOptions{StopLoss: 0.05})
+	if got, want := res.TradeLog[0].ExitPrice, 0.95/(0.5/100+0.5/120); math.Abs(got-want) > 1e-9 {
+		t.Errorf("stop after an add: exit at %v, want %v", got, want)
 	}
 }

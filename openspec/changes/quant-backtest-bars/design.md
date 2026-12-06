@@ -22,7 +22,7 @@ When a fraction and a price level are both set, the nearer stop (the higher one 
 
 ### Levels
 
-A fraction level is taken from the trade's entry price, the size-weighted average of what was added. A price level decided at close `t` is active during row `t+1`: without `FixLevelsAtEntry` row `t` reads `StopPrices[t-1]`; with it the level read at the entry row is kept for the whole trade. A trade held from `InitialPosition` has no entry row (`EntryRow` is -1), so it has no price level when the levels are fixed, and no level on row 0 when they are not. `NaN` means no level; a level at or below 0 is an error, since prices must be above 0.
+A fraction level is taken from the average cost of the units the trade holds, which is its entry price until it changes size. A price level decided at close `t` is active during row `t+1`: without `FixLevelsAtEntry` row `t` reads `StopPrices[t-1]`; with it the level read at the entry row is kept for the whole trade. A trade held from `InitialPosition` has no entry row (`EntryRow` is -1), so it has no price level when the levels are fixed, and no level on row 0 when they are not. `NaN` means no level; a level at or below 0 is an error, since prices must be above 0.
 
 ### An exit row
 
@@ -34,7 +34,7 @@ After a stop or target exit of a position with sign `s`, the next position is 0 
 
 ### Trades
 
-A trade is a run of consecutive held rows with the same sign. It ends on a stop or target, when the signal changes sign or goes to 0 (exit at that close, `ExitSignal`), or at the end of the data (`ExitEndOfData`, valued at the last close with no exit cost). `Position` is the signed sum of the sizes added; `EntryPrice` is their size-weighted average price. A reduction realises its share at that close. `Return` is the trade's profit, net of the trading costs, borrow fee and funding it paid (a flip's cost split between the two trades), divided by `|Position|`, which is vectorbt's `Trades.returns` (profit over entry size times entry price) in a model where a position is a share of the portfolio. Cash returns are not part of a trade.
+A trade is a run of consecutive held rows with the same sign. It ends on a stop or target, when the signal changes sign or goes to 0 (exit at that close, `ExitSignal`), or at the end of the data (`ExitEndOfData`, valued at the last close with no exit cost). `Position` is the signed sum of the sizes added. Sizes are shares of the portfolio, so a lot added at price P buys size/P units: `EntryPrice` is the total size over the total units bought, and fraction stops and targets are taken from the average cost of the units held. A reduction sells the same share of the units and of their cost at that close. `Return` is the trade's profit, net of the trading costs, borrow fee and funding it paid (a flip's cost split between the two trades), divided by `|Position|`, which is vectorbt's `Trades.returns` (profit over entry size times entry price) in a model where a position is a share of the portfolio. Cash returns are not part of a trade.
 
 ## Risks
 

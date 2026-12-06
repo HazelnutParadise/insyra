@@ -49,8 +49,8 @@ type BacktestBarsOptions struct {
 	// position and funding rates, with the meanings they have in
 	// BacktestSignal.
 	BacktestOptions
-	// StopLoss and TakeProfit are fractions of the trade's entry price; 0 means
-	// none. A long is stopped at entry*(1-StopLoss) and takes profit at
+	// StopLoss and TakeProfit are fractions of the average cost of the units
+	// the trade holds, its entry price until it changes size; 0 means none. A long is stopped at entry*(1-StopLoss) and takes profit at
 	// entry*(1+TakeProfit); a short is stopped at entry*(1+StopLoss) and takes
 	// profit at entry*(1-TakeProfit). StopLoss is from 0 up to, not including,
 	// 1; TakeProfit is finite and at least 0, and may be 1 or more.
@@ -90,10 +90,10 @@ type Trade struct {
 	// trade held from InitialPosition. ExitRow is the row during which, or at
 	// whose close, it ended. Rows count from 0.
 	EntryRow, ExitRow int
-	// EntryPrice is the size-weighted average price of what was added: the
-	// close of each row that added to it, or the open of row 0 for a trade
-	// held from InitialPosition. ExitPrice is the price the rest was closed
-	// at.
+	// EntryPrice is the average price paid for everything the trade bought:
+	// its total size over the units that size bought at the close of each row
+	// that added to it (the open of row 0 for a trade held from
+	// InitialPosition). ExitPrice is the price the rest was closed at.
 	EntryPrice, ExitPrice float64
 	// Position is the size added over the trade with its sign: negative for a
 	// short.
@@ -101,7 +101,7 @@ type Trade struct {
 	// Exit is why the trade ended.
 	Exit ExitReason
 	// Return is the trade's profit, net of the trading costs, borrow fee and
-	// funding it paid, divided by |Position|.
+	// funding it paid, divided by |Position|, what it paid for what it bought.
 	Return float64
 }
 
@@ -325,14 +325,27 @@ type openTrade struct {
 	entryRow    int
 	size        float64 // the size held now
 	added       float64 // the size added over the trade
-	basis       float64 // the sum of each added size times its price
+	unitsAdded  float64 // the units bought over the trade, each size over its price
+	units       float64 // the units held now
+	cost        float64 // what the units held now cost, as a share of the portfolio
 	realized    float64 // profit from reductions, as a share of the portfolio
 	fees        float64 // costs, borrow fee and funding paid
 	fixedStop   float64 // StopPrices at entry, NaN for none
 	fixedTarget float64 // TargetPrices at entry, NaN for none
 }
 
-func (tr *openTrade) entryPrice() float64 { return tr.basis / tr.added }
+// averageCost is the average price of the units held now; fraction stops
+// and targets are taken from it.
+func (tr *openTrade) averageCost() float64 { return tr.cost / tr.units }
+
+// add buys size at price.
+func (tr *openTrade) add(size, price float64) {
+	tr.added += size
+	tr.unitsAdded += size / price
+	tr.units += size / price
+	tr.cost += size
+	tr.size += size
+}
 
 // barRun is the state BacktestBars carries from row to row.
 type barRun struct {
@@ -353,19 +366,18 @@ func levelAt(list []float64, row int) float64 {
 // open starts a trade of signed size at price, entered at the close of row.
 func (r *barRun) open(row int, size, price float64) {
 	r.trade = openTrade{
-		active: true, sign: sign(size), entryRow: row, size: math.Abs(size),
-		added: math.Abs(size), basis: math.Abs(size) * price,
+		active: true, sign: sign(size), entryRow: row,
 		fixedStop: levelAt(r.stopPrices, row), fixedTarget: levelAt(r.targetPrices, row),
 	}
+	r.trade.add(math.Abs(size), price)
 }
 
 // close ends the trade at price on row and returns its log entry.
 func (r *barRun) close(row int, price float64, reason ExitReason) Trade {
 	tr := &r.trade
-	entry := tr.entryPrice()
-	tr.realized += tr.sign * tr.size * (price/entry - 1)
+	tr.realized += tr.sign * (tr.units*price - tr.cost)
 	out := Trade{
-		EntryRow: tr.entryRow, ExitRow: row, EntryPrice: entry, ExitPrice: price,
+		EntryRow: tr.entryRow, ExitRow: row, EntryPrice: tr.added / tr.unitsAdded, ExitPrice: price,
 		Position: tr.sign * tr.added, Exit: reason, Return: (tr.realized - tr.fees) / tr.added,
 	}
 	r.trade = openTrade{}
@@ -396,12 +408,15 @@ func (r *barRun) move(t int, current, desired float64, log []Trade) []Trade {
 	tr := &r.trade
 	tr.fees += tradeCost(desired-current, r.o.BacktestOptions)
 	if d := math.Abs(desired) - math.Abs(current); d > 0 {
-		tr.added += d
-		tr.basis += d * price
+		tr.add(d, price)
 	} else {
-		tr.realized += tr.sign * -d * (price/tr.entryPrice() - 1)
+		// Sell the same share of the units and of their cost.
+		f := -d / tr.size
+		tr.realized += tr.sign * f * (tr.units*price - tr.cost)
+		tr.units -= f * tr.units
+		tr.cost -= f * tr.cost
+		tr.size = math.Abs(desired)
 	}
-	tr.size = math.Abs(desired)
 	return log
 }
 
@@ -413,7 +428,7 @@ func (r *barRun) exit(t int, held, prev float64) (float64, ExitReason, bool) {
 	}
 	o, tr := r.o, &r.trade
 	s := tr.sign
-	entry := tr.entryPrice()
+	entry := tr.averageCost()
 	stop, target := math.NaN(), math.NaN()
 	if o.StopLoss > 0 {
 		stop = entry * (1 - s*o.StopLoss)
