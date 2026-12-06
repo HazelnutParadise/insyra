@@ -28,7 +28,7 @@ The `quant` package provides quantitative-finance tools for evaluating trading s
 - **Probabilistic forecasting**: `BlockBootstrap`, `PercentileBands` — resample a return series in blocks (moving block or stationary bootstrap) into thousands of simulated equity paths and take percentile bands for a fan chart, reproducible from a seed
 - **Text tone**: `ToneCounts`, `DailyTone` — count positive and negative words from a lexicon (with negation, for English or Chinese) and add them up by trading day without looking ahead
 - **Event studies and signal buckets**: `EventStudy`, `SignalBuckets`, `AbnormalReturns` — forward excess returns after events or by signal bucket, with a monthly Newey-West t-test; abnormal returns and CAR from before to after each event; and the bias indicators (`ta.Bias`, `ta.BiasZ`) that feed them
-- **Signal backtest**: `BacktestSignal` — a position signal from -1 (short) to 1 (long) into a net return series with a one-row delay, cash returns, separate buy and sell costs and a borrow fee on shorts
+- **Signal backtest**: `BacktestSignal` — a position signal from -1 (short) to 1 (long) into a net return series with a one-row delay, cash returns, separate buy and sell costs, a borrow fee on shorts and per-row funding rates; `BacktestBars` — the same on OHLC bars, with stop-losses and take-profits that exit inside a bar and a log of every trade
 - **Cross-sectional sorting**: `QuantileSort` — sort the stocks of every date into signal groups and report each group's mean return and the top-minus-bottom spread; `MomentumPortfolios` — Jegadeesh and Titman momentum portfolios with overlapping holding periods
 - **Cross-sectional regression**: `FamaMacBeth` — regress every date's returns on several characteristics and test each coefficient's time average with a Newey-West t-test
 - **Sharpe comparison**: `SharpeDifferenceTest` — Jobson-Korkie test with Memmel's correction for whether two return series have the same Sharpe ratio
@@ -724,12 +724,102 @@ The return of a row is `position * assetReturn + (1 - position) * cashReturn` le
 
 A negative position is a short of that share of the portfolio. At -1 the row return is `-assetReturn + 2 * cashReturn`: the capital and the proceeds of the sale, held as collateral, both earn the cash return, which is the usual simple model of a fully collateralised short. `BorrowFee`, a fraction of the short position charged on every row held below 0, is the cost of borrowing the asset (in practice the cash rate less the rebate the lender pays). Use total returns, so that a dividend the short owes is already in `assetReturn`. Going from 1 to -1 removes 2 of position, so it pays twice `SellCost` and `Turnover` is 2; `Trades` counts the rows on which the position changed. Margin requirements are not modelled.
 
-`BacktestOptions` holds `CashReturns` (a list; nil means 0), `BuyCost`, `SellCost` and `BorrowFee` (fractions, from 0 up to 1) and `InitialPosition` (from -1 to 1). The result has `NetReturns`, `Positions` (the share in the asset during each row), `Turnover` (how much was traded at the start of each row) and `Trades` (rows on which the position changed). Feed `NetReturns` to `SharpeRatio` or `MaxDrawdown`.
+`FundingRates` is a holding cost per row, such as the funding rate of a perpetual future: positive means longs pay and shorts receive, and a row is charged `position * rate`, so a short at -1 earns the rate. A row that spans several settlements takes their sum (a daily row of a contract that settles every 8 hours takes the three rates of that day). Nil means 0, and it can be combined with `BorrowFee`. For a perpetual, leave `CashReturns` nil: the cash leg models a spot short whose sale proceeds earn interest on top of the capital, which a perpetual does not have. See [Binance's funding rate FAQ](https://www.binance.com/en/support/faq/360033525031) for how the rate is set and settled.
+
+`BacktestOptions` holds `CashReturns` (a list; nil means 0), `BuyCost`, `SellCost` and `BorrowFee` (fractions, from 0 up to 1), `InitialPosition` (from -1 to 1) and `FundingRates` (a list; nil means 0). The result has `NetReturns`, `Positions` (the share in the asset during each row), `Turnover` (how much was traded at the start of each row) and `Trades` (rows on which the position changed). Feed `NetReturns` to `SharpeRatio` or `MaxDrawdown`.
 
 ```go
 swings, err := ta.ZigZag(close, 0.10)
 res, err := quant.BacktestSignal(signal, returns, quant.BacktestOptions{BuyCost: 0.0015, SellCost: 0.0045})
 ```
+
+### BacktestBars
+
+```go
+func BacktestBars(signal, open, high, low, close insyra.IDataList, opts ...BacktestBarsOptions) (*BacktestBarsResult, error)
+```
+
+The same position model as `BacktestSignal`, computed from OHLC bars so that a stop-loss or a take-profit can close a position inside a bar. `signal[t]` is decided at the close of row `t` and entered at that close; `InitialPosition` is held from the open of row 0. When no stop or target is reached, the result is exactly what `BacktestSignal` returns for the asset returns `close[0]/open[0] - 1` on row 0 and `close[t]/close[t-1] - 1` after, bit for bit.
+
+**Stops and targets (`BacktestBarsOptions`)**
+
+- `BacktestOptions` is embedded: `CashReturns`, `BuyCost`, `SellCost`, `BorrowFee`, `InitialPosition` and `FundingRates` mean what they mean in `BacktestSignal`.
+- `StopLoss` and `TakeProfit`: fractions of the trade's entry price, 0 for none. A long is stopped at `entry * (1 - StopLoss)` and takes profit at `entry * (1 + TakeProfit)`; a short is stopped at `entry * (1 + StopLoss)` and takes profit at `entry * (1 - TakeProfit)`. `StopLoss` is from 0 up to 1; `TakeProfit` is 0 or more and may exceed 1.
+- `StopPrices` and `TargetPrices`: one price level per row. The level of row `t` is decided at its close and active during row `t + 1`, so "the low of the bar I entered on" is `StopPrices[t] = low[t]`. `NaN` means no level for that row. A level that is already at or beyond the close it was set at (a long's stop at or above it) fills at the next open. When a fraction and a price level are both set, the nearer one is used: the higher stop and the lower target for a long.
+- `FixLevelsAtEntry`: read `StopPrices` and `TargetPrices` once, at the row whose close entered the trade, and keep them for the whole trade (a fixed stop). Left false they are read again every row, which is a moving or trailing stop. A trade held from `InitialPosition` has no entry row, so it has no price level when the levels are fixed.
+- `BothHit`: what to assume when a bar reaches both the stop and the target. `BothHitStopFirst` (the default) takes the stop, as vectorbt does (its simulator checks the stop-loss with [`get_stop_price_nb`](https://vectorbt.dev/api/portfolio/nb/#vectorbt.portfolio.nb.get_stop_price_nb) and looks at the take-profit only when the stop was not hit) and as [backtesting.py](https://github.com/kernc/backtesting.py/blob/master/backtesting/backtesting.py) does (it puts stop-loss orders first in its order queue). `BothHitTargetFirst` takes the target, the optimistic bound. `BothHitNearerFirst` follows [TradingView's broker emulator](https://www.tradingview.com/pine-script-docs/concepts/strategies/#broker-emulator): the price goes from the open to the high first when the high is nearer the open than the low, and to the low first otherwise. TradingView does not say what happens when the two are equally far; insyra takes the low first.
+- `WaitForNewSignal`: after a stop or target exit, stay flat until the signal changes sign or goes to 0. A signal moving from 1 to 0.5 is not a new signal; 1, 0, 1 is.
+
+**How a held row is checked.** First the open: a stop or target the open is at or beyond fills at the open, as a gap through a stop order does (vectorbt's `get_stop_price_nb` returns the open in that case, and backtesting.py fills a stop at the worse of the open and the stop). Then the bar: a level the low or high reaches fills at that level. A row that exits returns `position * (exit / previousClose - 1)`, plus that row's cash return once (the exit time inside the bar is unknown, so the cash leg is that of a flat portfolio: a long is not charged for idle cash before the exit, and a covered short earns no double collateral), less the cost of the change at the start of the row, the exit cost (`SellCost` for a long, `BuyCost` for a short), the borrow fee and the funding. Borrow and funding are charged on the position held at the open for the whole row, including a row a stop closes. The exit counts in that row's `Turnover` and `Trades`. The position from that close is `signal[t]`, charged on the next row as in `BacktestSignal`, so a stop followed by a signal on the other side reverses the position. `Positions[t]` is still the position held from the previous close on a row where a stop closed it.
+
+**Result (`BacktestBarsResult`)**
+
+- The embedded `BacktestResult`: `NetReturns`, `Positions`, `Turnover` and `Trades`, with the meanings above.
+- `TradeLog`: one `Trade` per run of consecutive rows held on the same side, in order. A size change on the same side stays in one trade. `EntryRow` is the row at whose close the trade was entered (-1 for a trade held from `InitialPosition`, which starts at the open of row 0); `ExitRow` is the row it ended on. `EntryPrice` is the size-weighted average price of what was added, `ExitPrice` the price the rest was closed at, and `Position` the size added, negative for a short. `Exit` is `ExitStopLoss`, `ExitTakeProfit`, `ExitSignal` (the signal changed side or went to 0, closed at that close) or `ExitEndOfData` (still open after the last row, valued at the last close with no exit cost). `Return` is the trade's profit net of the trading costs, borrow fee and funding it paid, divided by `|Position|`, which is how vectorbt's `Trades.returns` divides profit by entry size times entry price. A flip pays its two sell costs half to the trade it closes and half to the one it opens. Cash returns are not part of a trade.
+
+Every price must be above 0, each high at or above its open and close, and each low at or below them; an error names the row index of one that is not. A `NaN` is allowed only in `StopPrices` and `TargetPrices`.
+
+The issue's crypto rule, long after a green day and short after a red one, stopped at that day's low or high, with a 10% take profit and three funding settlements a day:
+
+```go
+open := []float64{100, 103, 101, 99, 104, 112, 108}
+high := []float64{104, 105, 102, 105, 115, 113, 110}
+low := []float64{99, 100, 97, 98, 103, 107, 101}
+close := []float64{103, 101, 99, 104, 112, 108, 102}
+
+signal := make([]any, len(open))
+stops := make([]any, len(open))
+funding := make([]any, len(open))
+for t := range open {
+	switch {
+	case close[t] > open[t]:
+		signal[t], stops[t] = 1.0, low[t]
+	case close[t] < open[t]:
+		signal[t], stops[t] = -1.0, high[t]
+	default:
+		signal[t], stops[t] = 0.0, math.NaN()
+	}
+	funding[t] = 3 * 0.0001
+}
+list := func(v []float64) *insyra.DataList {
+	cells := make([]any, len(v))
+	for i, x := range v {
+		cells[i] = x
+	}
+	return insyra.NewDataList(cells...)
+}
+
+res, err := quant.BacktestBars(insyra.NewDataList(signal...),
+	list(open), list(high), list(low), list(close),
+	quant.BacktestBarsOptions{
+		BacktestOptions: quant.BacktestOptions{
+			BuyCost: 0.0005, SellCost: 0.0005,
+			FundingRates: insyra.NewDataList(funding...),
+		},
+		StopPrices: insyra.NewDataList(stops...),
+		TakeProfit: 0.10,
+	})
+if err != nil {
+	log.Fatal(err)
+}
+for _, tr := range res.TradeLog {
+	fmt.Printf("rows %d-%d %+.0f %.2f -> %.2f %v %+.4f\n",
+		tr.EntryRow, tr.ExitRow, tr.Position, tr.EntryPrice, tr.ExitPrice, tr.Exit, tr.Return)
+}
+// rows 0-1 +1 103.00 -> 101.00 ExitSignal -0.0207
+// rows 1-3 -1 101.00 -> 102.00 ExitStopLoss -0.0103
+// rows 3-4 +1 104.00 -> 114.40 ExitTakeProfit +0.0987
+// rows 4-5 +1 112.00 -> 108.00 ExitSignal -0.0370
+// rows 5-6 -1 108.00 -> 102.00 ExitEndOfData +0.0554
+```
+
+On row 3 the short's stop at 102, the high of row 2, is reached inside the bar; the close of row 3 is green, so the position turns long at 104. On row 4 the high of 115 reaches the 10% target at 114.40, and the bar is green again, so a new long is taken at its close.
+
+**What OHLC bars cannot tell.**
+
+- A bar records its open, high, low and close, not the order they came in. When one bar reaches both levels, `BothHit` is an assumption. Run `BothHitStopFirst` and `BothHitTargetFirst` to bound the answer; if the two differ by much, the result depends on rows the data cannot settle. On a driftless random walk with a 2% target and the stop at the previous low, 922 of 20,000 daily bars reached both, and `BothHitNearerFirst` ordered 663 of them as the path did.
+- A stop fills at its level, but a price that moves in steps can pass it: the real fill is worse by the size of the step. On a driftless walk, the green/red rule above stopped at the previous low earned 0.10% a day from that alone when each daily bar came from 24 steps, against 0.014% from 1,440 steps. Bars built from coarse data overstate a stop's results; the fix is finer bars.
+- Resolving such rows from finer bars, a reversal inside a bar, and entry at the next open are not implemented.
 
 ---
 

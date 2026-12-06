@@ -8,6 +8,11 @@ v0.3.0 and everything before it is not repeated here — see [GitHub Releases](h
 
 ## Unreleased
 
+### `quant`
+
+- `quant.BacktestBars(signal, open, high, low, close, opts...)` backtests a position signal on OHLC bars with stop-losses and take-profits that exit inside a bar. Stops and targets are a fraction of the entry price (`StopLoss`, `TakeProfit`), a price level per row (`StopPrices`, `TargetPrices`, re-read every row or fixed at entry with `FixLevelsAtEntry`), or both, the nearer one triggering. A gap through a level fills at the open and a touch inside the bar fills at the level. `BothHit` decides a bar that reaches both: the stop (the default, as vectorbt and backtesting.py assume), the target, or TradingView's rule of whichever extreme is nearer the open. `WaitForNewSignal` stays flat after a stop until the signal changes side. The result has the `BacktestSignal` lists plus a `TradeLog` of every trade with its entry and exit, `ExitReason` and return. With no stop reached it returns exactly what `BacktestSignal` returns on the close-to-close returns ([#762](https://github.com/HazelnutParadise/insyra/issues/762)).
+- `quant.BacktestOptions.FundingRates` charges a holding cost per row, such as a perpetual's funding rate: positive means longs pay and shorts receive, and a row costs position times rate. `BacktestSignal` and `BacktestBars` both use it; without it their results are unchanged ([#762](https://github.com/HazelnutParadise/insyra/issues/762)).
+
 ## v0.3.6
 
 ### Core

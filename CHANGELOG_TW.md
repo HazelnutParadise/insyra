@@ -8,6 +8,11 @@ English: [CHANGELOG.md](CHANGELOG.md)
 
 ## Unreleased
 
+### `quant`
+
+- `quant.BacktestBars(signal, open, high, low, close, opts...)` 用 OHLC K 棒回測部位訊號，停損與停利可以在 K 棒內出場。停損停利可設為進場價的比例（`StopLoss`、`TakeProfit`）、每列一個價位（`StopPrices`、`TargetPrices`，每列重新讀取，或用 `FixLevelsAtEntry` 固定在進場時的價位），或兩者都設，以先碰到的為準。開盤就跳空穿過價位時以開盤價成交，盤中碰到則以該價位成交。同一根 K 棒同時碰到兩者時由 `BothHit` 決定：先停損（預設，vectorbt 與 backtesting.py 的假設）、先停利，或照 TradingView 的規則，看最高價和最低價哪個離開盤價近就先走到哪邊。`WaitForNewSignal` 讓停損停利出場後保持空手，等訊號換邊或歸零才再進場。結果除了 `BacktestSignal` 的各欄，還有 `TradeLog`，列出每筆交易的進出場、`ExitReason` 與報酬。沒有碰到任何停損停利時，結果和 `BacktestSignal` 用收盤對收盤報酬算出的完全相同（[#762](https://github.com/HazelnutParadise/insyra/issues/762)）。
+- `quant.BacktestOptions.FundingRates` 每列收一筆持有成本，例如永續合約的資金費率：正數表示多單付、空單收，每列的成本是部位乘以費率。`BacktestSignal` 與 `BacktestBars` 都會用到；不設時結果和以前一樣（[#762](https://github.com/HazelnutParadise/insyra/issues/762)）。
+
 ## v0.3.6
 
 ### Core
