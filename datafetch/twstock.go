@@ -666,8 +666,10 @@ func parseActionRows(rows [][]string, indexes map[string]int, kind func(string) 
 // A cash-return (退還股款) reduction's reference price already takes off a
 // dividend paid on the day trading resumes: TWSE's formula is (停止買賣前收盤價
 // - 息值 - 每股退還股款) / 減資換股率. An ex-rights row for the same code and
-// day is therefore dropped. A loss-offset (彌補虧損) reduction's formula has no
-// 息值, so a dividend on its day is still applied. No reduction shared a day
+// day is therefore dropped when it is a pure dividend (息). A rights (權) or
+// combined (權息) row is kept, because the formula takes off no 權值, and a
+// loss-offset (彌補虧損) reduction's formula has no 息值, so a dividend on its
+// day is still applied. No reduction shared a day
 // with a TWT49U row from 2011 to 2026, so this guards a case the formula
 // allows rather than one observed.
 func (t *TWStockClient) adjustmentEvents(ctx context.Context, from, to time.Time) ([]exRightsRecord, error) {
@@ -695,7 +697,7 @@ func (t *TWStockClient) adjustmentEvents(ctx context.Context, from, to time.Time
 	}
 	kept := all[:0]
 	for _, row := range all {
-		if row.table == exRightsSource.path && reduced[row.date.Format("20060102")+"|"+row.code] {
+		if row.table == exRightsSource.path && row.kind == "dividend" && reduced[row.date.Format("20060102")+"|"+row.code] {
 			continue
 		}
 		kept = append(kept, row)
