@@ -722,6 +722,34 @@ func TestTWStockDailyPricesAdjustedCapitalReductionOnceAndFromItsFirstDate(t *te
 	}
 }
 
+// TestTWStockDailyPricesAdjustedReductionCoversSameDayDividend: TWSE's
+// formula for a cash-return reduction is (停止買賣前收盤價 - 息值 - 每股退還股款)
+// / 減資換股率, so a dividend paid on the resume day is already in the
+// reduction's reference price. A TWT49U row for the same code and day must not
+// be applied on top of it.
+func TestTWStockDailyPricesAdjustedReductionCoversSameDayDividend(t *testing.T) {
+	stock, transport := newFixtureTWStock(t, TWStockConfig{})
+	transport.replies[stockDayKey("20250601", "2371")] = []fixtureReply{{status: http.StatusOK, body: stockDayBody(
+		`["114/06/10","1,000","40,150","40.15","40.15","40.15","40.15","0.00","10"]`,
+		`["114/06/23","1,000","41,730","41.73","41.73","41.73","41.73","X0.00","10"]`,
+	)}}
+	transport.replies[exRightsKey("20250601", "20250630")] = []fixtureReply{{status: http.StatusOK, body: exRightsBody(
+		`["114年06月23日","2371","大同","40.15","38.15","2.000000","息"]`,
+	)}}
+	addNoActions(transport, "20250601", "20250630", splitPath, parValuePath)
+	transport.replies[actionKey(reductionPath, "20250601", "20250630")] = []fixtureReply{{status: http.StatusOK, body: reductionBody(
+		`["114/06/23","2371","大同","40.15","41.73","45.90","37.60","41.75","--","退還股款","2371  ,20250611"]`,
+	)}}
+	dt, err := stock.DailyPricesAdjusted("2371", dateUTC(2025, time.June, 1), dateUTC(2025, time.June, 30), TWMarketTWSE)
+	if err != nil {
+		t.Fatalf("DailyPricesAdjusted error: %v", err)
+	}
+	prevClose, refPrice := 40.15, 41.73
+	if got := dt.GetColByName("AdjFactor").Data()[0].(float64); got != refPrice/prevClose {
+		t.Errorf("AdjFactor[0] = %v, want the reduction's %v alone", got, refPrice/prevClose)
+	}
+}
+
 func TestTWStockDailyPricesAdjustedOneExDate(t *testing.T) {
 	dt := adjustedFixture(t,
 		stockDayBody(
