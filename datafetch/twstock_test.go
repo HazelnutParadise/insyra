@@ -577,11 +577,149 @@ func adjustedFixture(t *testing.T, prices, exRights []byte) *insyra.DataTable {
 	stock, transport := newFixtureTWStock(t, TWStockConfig{})
 	transport.replies[stockDayKey("20260801", "2330")] = []fixtureReply{{status: http.StatusOK, body: prices}}
 	transport.replies[exRightsKey("20260801", "20260831")] = []fixtureReply{{status: http.StatusOK, body: exRights}}
+	addNoActions(transport, "20260801", "20260831", splitPath, parValuePath, reductionPath)
 	dt, err := stock.DailyPricesAdjusted("2330", dateUTC(2026, time.August, 1), dateUTC(2026, time.August, 31), TWMarketTWSE)
 	if err != nil {
 		t.Fatalf("DailyPricesAdjusted error: %v", err)
 	}
 	return dt
+}
+
+const (
+	splitPath     = "/rwd/zh/split/TWTCAU"
+	parValuePath  = "/rwd/zh/change/TWTB8U"
+	reductionPath = "/rwd/zh/reducation/TWTAUU"
+)
+
+func actionKey(path, start, end string) string {
+	return fixtureKey(path, query("startDate", start, "endDate", end, "response", "json"))
+}
+
+// addNoActions answers each table at path for the range with the exchange's
+// reply for a range that has no events: stat OK and no data.
+func addNoActions(transport *fixtureTransport, start, end string, paths ...string) {
+	for _, path := range paths {
+		transport.replies[actionKey(path, start, end)] = []fixtureReply{{status: http.StatusOK, body: []byte(`{"stat":"OK","fields":[],"data":[]}`)}}
+	}
+}
+
+// The three bodies below carry the exchange's own header rows, copied from the
+// live TWTCAU, TWTB8U and TWTAUU replies of 2026-12-18.
+func splitBody(rows ...string) []byte {
+	return []byte(`{"stat":"OK","fields":["恢復買賣日期","ETF代號","名稱","分割(反分割)","停止買賣前收盤價格","恢復買賣參考價","漲停價格","跌停價格","開盤競價基準"],"data":[` + strings.Join(rows, ",") + `]}`)
+}
+
+func parValueBody(rows ...string) []byte {
+	return []byte(`{"stat":"OK","fields":["恢復買賣日期","股票代號","名稱","停止買賣前收盤價格","恢復買賣參考價","漲停價格","跌停價格","開盤競價基準","詳細資料"],"data":[` + strings.Join(rows, ",") + `]}`)
+}
+
+func reductionBody(rows ...string) []byte {
+	return []byte(`{"stat":"OK","fields":["恢復買賣日期","股票代號","名稱","停止買賣前收盤價格","恢復買賣參考價","漲停價格","跌停價格","開盤競價基準","除權參考價","減資原因","詳細資料"],"data":[` + strings.Join(rows, ",") + `]}`)
+}
+
+// TestTWStockDailyPricesAdjustedAppliesETFSplit is issue #765: 0050 split one
+// into four and resumed trading on 2025-06-18. TWT49U does not list the split;
+// TWTCAU does, at 188.65 before the halt and 47.16 on resumption. Prices are
+// the real STOCK_DAY closes around the halt.
+func TestTWStockDailyPricesAdjustedAppliesETFSplit(t *testing.T) {
+	stock, transport := newFixtureTWStock(t, TWStockConfig{})
+	transport.replies[stockDayKey("20250601", "0050")] = []fixtureReply{{status: http.StatusOK, body: stockDayBody(
+		`["114/06/10","1,000","188,650","188.00","189.00","187.50","188.65","0.65","10"]`,
+		`["114/06/18","1,000","47,570","47.20","47.80","47.10","47.57","0.41","10"]`,
+	)}}
+	transport.replies[exRightsKey("20250601", "20250630")] = []fixtureReply{{status: http.StatusOK, body: exRightsBody()}}
+	transport.replies[actionKey(splitPath, "20250601", "20250630")] = []fixtureReply{{status: http.StatusOK, body: splitBody(
+		`["114/06/11","00663L","國泰臺灣加權正2","分割","170.15","24.30","29.16","19.44","24.30"]`,
+		`["114/06/18","0050","元大台灣50","分割","188.65","47.16","51.85","42.45","47.16"]`,
+	)}}
+	addNoActions(transport, "20250601", "20250630", parValuePath, reductionPath)
+	dt, err := stock.DailyPricesAdjusted("0050", dateUTC(2025, time.June, 1), dateUTC(2025, time.June, 30), TWMarketTWSE)
+	if err != nil {
+		t.Fatalf("DailyPricesAdjusted error: %v", err)
+	}
+	factors := dt.GetColByName("AdjFactor").Data()
+	adjClose := dt.GetColByName("AdjClose").Data()
+	// Divided at run time, as the code does: a constant expression is exact.
+	prevClose, refPrice := 188.65, 47.16
+	if want := refPrice / prevClose; factors[0].(float64) != want || factors[1].(float64) != 1 {
+		t.Fatalf("AdjFactor = %v, want [%v 1]", factors, want)
+	}
+	// The bar before the halt lands on the resume reference price, so the
+	// split is no longer a -75% day.
+	if got := adjClose[0].(float64); math.Abs(got-47.16) > 1e-12 {
+		t.Errorf("AdjClose before the split = %v, want 47.16", got)
+	}
+	if got := adjClose[1].(float64); got != 47.57 {
+		t.Errorf("AdjClose after the split = %v, want 47.57", got)
+	}
+}
+
+// TestTWStockDailyPricesAdjustedCompoundsParValueChangeAndDividend covers
+// 2327's par value change (TWTB8U, 546.00 to 136.50, resumed 2025-08-25)
+// together with an ex-dividend date from TWT49U, and a reverse split of
+// another code that must not touch 2327.
+func TestTWStockDailyPricesAdjustedCompoundsParValueChangeAndDividend(t *testing.T) {
+	stock, transport := newFixtureTWStock(t, TWStockConfig{})
+	transport.replies[stockDayKey("20250801", "2327")] = []fixtureReply{{status: http.StatusOK, body: stockDayBody(
+		`["114/08/12","1,000","546,000","546.00","546.00","546.00","546.00","0.00","10"]`,
+		`["114/08/25","1,000","143,000","143.00","143.00","143.00","143.00","6.50","10"]`,
+		`["114/08/28","1,000","140,000","140.00","140.00","140.00","140.00","-3.00","10"]`,
+	)}}
+	transport.replies[exRightsKey("20250801", "20250831")] = []fixtureReply{{status: http.StatusOK, body: exRightsBody(
+		`["114年08月28日","2327","國巨*","143.00","138.00","5.000000","息"]`,
+	)}}
+	transport.replies[actionKey(splitPath, "20250801", "20250831")] = []fixtureReply{{status: http.StatusOK, body: splitBody(
+		`["114/08/25","2327X","反分割測試","反分割","2.04","12.23","13.45","11.01","12.23"]`,
+	)}}
+	transport.replies[actionKey(parValuePath, "20250801", "20250831")] = []fixtureReply{{status: http.StatusOK, body: parValueBody(
+		`["114/08/25","2327","國巨","546.00","136.50","150.00","123.00","136.50","2327,20250814,20250825"]`,
+	)}}
+	addNoActions(transport, "20250801", "20250831", reductionPath)
+	dt, err := stock.DailyPricesAdjusted("2327", dateUTC(2025, time.August, 1), dateUTC(2025, time.August, 31), TWMarketTWSE)
+	if err != nil {
+		t.Fatalf("DailyPricesAdjusted error: %v", err)
+	}
+	factors := dt.GetColByName("AdjFactor").Data()
+	dividend := 138.0 / 143.0
+	want := []float64{136.5 / 546.0 * dividend, dividend, 1}
+	for i, w := range want {
+		if math.Abs(factors[i].(float64)-w) > 1e-15 {
+			t.Errorf("AdjFactor[%d] = %v, want %v", i, factors[i], w)
+		}
+	}
+}
+
+// TestTWStockDailyPricesAdjustedCapitalReductionOnceAndFromItsFirstDate
+// covers TWTAUU: the exchange lists 3536's 2015-03-20 reduction twice, once
+// per announcement, and the factor must be applied once. TWTAUU also refuses a
+// start before 2011-01-01, so a range reaching into 2010 asks it from 2011.
+func TestTWStockDailyPricesAdjustedCapitalReductionOnceAndFromItsFirstDate(t *testing.T) {
+	stock, transport := newFixtureTWStock(t, TWStockConfig{})
+	transport.replies[stockDayKey("20101201", "3536")] = []fixtureReply{{status: http.StatusOK, body: stockDayBody(
+		`["99/12/30","1,000","6,580","6.58","6.58","6.58","6.58","0.00","10"]`,
+	)}}
+	transport.replies[stockDayKey("20110101", "3536")] = []fixtureReply{{status: http.StatusOK, body: stockDayBody(
+		`["100/01/03","1,000","6,580","6.58","6.58","6.58","6.58","0.00","10"]`,
+		`["100/01/20","1,000","13,350","13.35","13.35","12.15","12.15","X0.00","10"]`,
+	)}}
+	transport.replies[exRightsKey("20101201", "20110131")] = []fixtureReply{{status: http.StatusOK, body: exRightsBody()}}
+	addNoActions(transport, "20101201", "20110131", splitPath, parValuePath)
+	transport.replies[actionKey(reductionPath, "20110101", "20110131")] = []fixtureReply{{status: http.StatusOK, body: reductionBody(
+		`["100/01/20","3536","誠創","6.58","13.33","14.25","12.15","13.35","13.06","彌補虧損","3536  ,20150113"]`,
+		`["100/01/20","3536","誠創","6.58","13.33","14.25","12.15","13.35","13.06","彌補虧損","3536  ,20150331"]`,
+	)}}
+	dt, err := stock.DailyPricesAdjusted("3536", dateUTC(2010, time.December, 1), dateUTC(2011, time.January, 31), TWMarketTWSE)
+	if err != nil {
+		t.Fatalf("DailyPricesAdjusted error: %v", err)
+	}
+	factors := dt.GetColByName("AdjFactor").Data()
+	prevClose, refPrice := 6.58, 13.33
+	want := []float64{refPrice / prevClose, refPrice / prevClose, 1}
+	for i, w := range want {
+		if factors[i].(float64) != w {
+			t.Errorf("AdjFactor[%d] = %v, want %v", i, factors[i], w)
+		}
+	}
 }
 
 func TestTWStockDailyPricesAdjustedOneExDate(t *testing.T) {
