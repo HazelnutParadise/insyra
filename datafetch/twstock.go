@@ -457,6 +457,7 @@ type exRightsRecord struct {
 	date                              time.Time
 	code, name, kind                  string
 	table                             string // the TWSE path the row came from
+	reason                            string // 減資原因, for a capital reduction
 	prevClose, refPrice, distribution any
 	adjFactor                         any
 }
@@ -635,9 +636,12 @@ func parseActionRows(rows [][]string, indexes map[string]int, kind func(string) 
 		if index, ok := indexes["Distribution"]; ok {
 			distribution = parseFloat(cell(row, index))
 		}
-		kindCell := ""
+		kindCell, reason := "", ""
 		if index, ok := indexes["Kind"]; ok {
 			kindCell = cell(row, index)
+		}
+		if index, ok := indexes["Reason"]; ok {
+			reason = strings.TrimSpace(cell(row, index))
 		}
 		result = append(result, exRightsRecord{
 			date:         date,
@@ -648,6 +652,7 @@ func parseActionRows(rows [][]string, indexes map[string]int, kind func(string) 
 			refPrice:     refPrice,
 			distribution: distribution,
 			adjFactor:    adjustmentFactor(prevClose, refPrice),
+			reason:       reason,
 		})
 	}
 	return result, nil
@@ -658,11 +663,13 @@ func parseActionRows(rows [][]string, indexes map[string]int, kind func(string) 
 // once per announcement, so the same event can appear twice (3536 on
 // 2015-03-20); each event is kept once, or its factor would be applied twice.
 //
-// A capital reduction's reference price already takes off a dividend paid on
-// the day trading resumes: TWSE's formula is (停止買賣前收盤價 - 息值 -
-// 每股退還股款) / 減資換股率. An ex-rights row for the same code and day is
-// therefore dropped. No such pair appeared in TWT49U and TWTAUU from 2011 to
-// 2026, so this guards a case the exchange allows rather than one observed.
+// A cash-return (退還股款) reduction's reference price already takes off a
+// dividend paid on the day trading resumes: TWSE's formula is (停止買賣前收盤價
+// - 息值 - 每股退還股款) / 減資換股率. An ex-rights row for the same code and
+// day is therefore dropped. A loss-offset (彌補虧損) reduction's formula has no
+// 息值, so a dividend on its day is still applied. No reduction shared a day
+// with a TWT49U row from 2011 to 2026, so this guards a case the formula
+// allows rather than one observed.
 func (t *TWStockClient) adjustmentEvents(ctx context.Context, from, to time.Time) ([]exRightsRecord, error) {
 	all := make([]exRightsRecord, 0)
 	seen := make(map[string]bool)
@@ -682,7 +689,7 @@ func (t *TWStockClient) adjustmentEvents(ctx context.Context, from, to time.Time
 	}
 	reduced := make(map[string]bool)
 	for _, row := range all {
-		if row.table == capitalReductionPath {
+		if row.table == capitalReductionPath && strings.Contains(row.reason, "退還股款") {
 			reduced[row.date.Format("20060102")+"|"+row.code] = true
 		}
 	}

@@ -91,8 +91,16 @@ var parValueChangeHeaderAliases = map[string]string{
 // capitalReductionHeaderAliases maps TWSE's capital reduction table (TWTAUU,
 // 股票減資恢復買賣參考價格). Its 除權參考價 column is not read: when a reduction
 // and an ex-rights event resume together, 恢復買賣參考價 is the price trading
-// resumes from, as its 開盤競價基準 shows.
-var capitalReductionHeaderAliases = parValueChangeHeaderAliases
+// resumes from, as its 開盤競價基準 shows. 減資原因 is kept because only a
+// 退還股款 reduction takes the day's dividend into its reference price.
+var capitalReductionHeaderAliases = map[string]string{
+	"恢復買賣日期":    "Date",
+	"股票代號":      "Code",
+	"名稱":        "Name",
+	"停止買賣前收盤價格": "PrevClose",
+	"恢復買賣參考價":   "RefPrice",
+	"減資原因":      "Reason",
+}
 
 // splitKind maps TWTCAU's 分割(反分割) column to a stable English label,
 // passing anything unknown through as exRightsKind does.

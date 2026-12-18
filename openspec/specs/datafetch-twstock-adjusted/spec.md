@@ -51,7 +51,7 @@ TPEx SHALL 使用櫃買中心對應的除權除息計算結果表端點；實作
 
 #### Scenario: No ex-date leaves prices unchanged
 
-- **WHEN** 區間內 `ExRights` 沒有該 `Code` 的列
+- **WHEN** 區間內四張事件表都沒有該 `Code` 的列
 - **THEN** 每列 `AdjFactor == 1` 且 `AdjClose == Close`
 
 #### Scenario: Return series has no artificial drop
@@ -94,7 +94,7 @@ TPEx SHALL 使用櫃買中心對應的除權除息計算結果表端點；實作
 
 ### Requirement: Capital reduction events are read once and from 2011
 
-`TWTAUU` 的請求起始日 SHALL 不早於 2011-01-01（交易所拒絕更早的起始日），2011 年以前的減資 SHALL 不納入。同一事件在表中重複出現時 SHALL 只套用一次。同一 `Code` 同一天另有 `TWT49U` 列時，SHALL 只套用減資的因子，因為交易所的減資參考價公式已扣除當日息值。
+`TWTAUU` 的請求起始日 SHALL 不早於 2011-01-01（交易所拒絕更早的起始日），2011 年以前的減資 SHALL 不納入。同一事件在表中重複出現時 SHALL 只套用一次。減資原因為退還股款且同一 `Code` 同一天另有 `TWT49U` 列時，SHALL 只套用減資的因子，因為交易所的退還股款公式已扣除當日息值；彌補虧損的減資 SHALL 兩者都套用。
 
 #### Scenario: A range reaching into 2010 asks TWTAUU from 2011
 
