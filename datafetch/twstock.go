@@ -456,6 +456,7 @@ func dailyPriceTable(rows []dailyPriceRecord) *insyra.DataTable {
 type exRightsRecord struct {
 	date                              time.Time
 	code, name, kind                  string
+	table                             string // the TWSE path the row came from
 	prevClose, refPrice, distribution any
 	adjFactor                         any
 }
@@ -546,7 +547,7 @@ var adjustmentSources = []twseActionSource{
 		kind:     func(string) string { return "par value change" },
 	},
 	{
-		path:     "/rwd/zh/reducation/TWTAUU",
+		path:     capitalReductionPath,
 		aliases:  capitalReductionHeaderAliases,
 		required: []string{"Date", "Code", "Name", "PrevClose", "RefPrice"},
 		kind:     func(string) string { return "capital reduction" },
@@ -577,6 +578,7 @@ func (t *TWStockClient) actionRows(ctx context.Context, source twseActionSource,
 		}
 		for _, row := range slice {
 			if !row.date.Before(from) && !row.date.After(to) {
+				row.table = source.path
 				rows = append(rows, row)
 			}
 		}
@@ -655,6 +657,12 @@ func parseActionRows(rows [][]string, indexes map[string]int, kind func(string) 
 // sorted by date then code. The capital reduction table lists a reduction
 // once per announcement, so the same event can appear twice (3536 on
 // 2015-03-20); each event is kept once, or its factor would be applied twice.
+//
+// A capital reduction's reference price already takes off a dividend paid on
+// the day trading resumes: TWSE's formula is (停止買賣前收盤價 - 息值 -
+// 每股退還股款) / 減資換股率. An ex-rights row for the same code and day is
+// therefore dropped. No such pair appeared in TWT49U and TWTAUU from 2011 to
+// 2026, so this guards a case the exchange allows rather than one observed.
 func (t *TWStockClient) adjustmentEvents(ctx context.Context, from, to time.Time) ([]exRightsRecord, error) {
 	all := make([]exRightsRecord, 0)
 	seen := make(map[string]bool)
@@ -672,9 +680,24 @@ func (t *TWStockClient) adjustmentEvents(ctx context.Context, from, to time.Time
 			all = append(all, row)
 		}
 	}
-	sortActions(all)
-	return all, nil
+	reduced := make(map[string]bool)
+	for _, row := range all {
+		if row.table == capitalReductionPath {
+			reduced[row.date.Format("20060102")+"|"+row.code] = true
+		}
+	}
+	kept := all[:0]
+	for _, row := range all {
+		if row.table == exRightsSource.path && reduced[row.date.Format("20060102")+"|"+row.code] {
+			continue
+		}
+		kept = append(kept, row)
+	}
+	sortActions(kept)
+	return kept, nil
 }
+
+const capitalReductionPath = "/rwd/zh/reducation/TWTAUU"
 
 func adjustmentFactor(prevClose, refPrice any) any {
 	previous, hasPrevious := prevClose.(float64)
