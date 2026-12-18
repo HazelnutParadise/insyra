@@ -750,6 +750,32 @@ func TestTWStockDailyPricesAdjustedReductionCoversSameDayDividend(t *testing.T) 
 	}
 }
 
+// TestTWStockDailyPricesAdjustedLossOffsetReductionKeepsSameDayDividend: a
+// 彌補虧損 reduction's formula has no 息值, so a dividend on its day still counts.
+func TestTWStockDailyPricesAdjustedLossOffsetReductionKeepsSameDayDividend(t *testing.T) {
+	stock, transport := newFixtureTWStock(t, TWStockConfig{})
+	transport.replies[stockDayKey("20250201", "2025")] = []fixtureReply{{status: http.StatusOK, body: stockDayBody(
+		`["114/02/03","1,000","10,500","10.50","10.50","10.50","10.50","0.00","10"]`,
+		`["114/02/12","1,000","17,090","17.09","17.09","17.09","17.09","X0.00","10"]`,
+	)}}
+	transport.replies[exRightsKey("20250201", "20250228")] = []fixtureReply{{status: http.StatusOK, body: exRightsBody(
+		`["114年02月12日","2025","千興","10.50","10.00","0.500000","息"]`,
+	)}}
+	addNoActions(transport, "20250201", "20250228", splitPath, parValuePath)
+	transport.replies[actionKey(reductionPath, "20250201", "20250228")] = []fixtureReply{{status: http.StatusOK, body: reductionBody(
+		`["114/02/12","2025","千興","10.50","17.09","18.75","15.40","17.10","--","彌補虧損","2025  ,20250204"]`,
+	)}}
+	dt, err := stock.DailyPricesAdjusted("2025", dateUTC(2025, time.February, 1), dateUTC(2025, time.February, 28), TWMarketTWSE)
+	if err != nil {
+		t.Fatalf("DailyPricesAdjusted error: %v", err)
+	}
+	prevClose, refPrice, exRef := 10.50, 17.09, 10.00
+	want := exRef / prevClose * (refPrice / prevClose)
+	if got := dt.GetColByName("AdjFactor").Data()[0].(float64); math.Abs(got-want) > 1e-15 {
+		t.Errorf("AdjFactor[0] = %v, want both factors %v", got, want)
+	}
+}
+
 func TestTWStockDailyPricesAdjustedOneExDate(t *testing.T) {
 	dt := adjustedFixture(t,
 		stockDayBody(
