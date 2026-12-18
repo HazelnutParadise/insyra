@@ -67,6 +67,46 @@ var exRightsHeaderAliases = map[string]string{
 	"權/息":     "Kind",
 }
 
+// splitHeaderAliases maps TWSE's ETF split and reverse split table (TWTCAU,
+// ETF分割(反分割)恢復買賣參考價格).
+var splitHeaderAliases = map[string]string{
+	"恢復買賣日期":    "Date",
+	"ETF代號":     "Code",
+	"名稱":        "Name",
+	"分割(反分割)":   "Kind",
+	"停止買賣前收盤價格": "PrevClose",
+	"恢復買賣參考價":   "RefPrice",
+}
+
+// parValueChangeHeaderAliases maps TWSE's par value change table (TWTB8U,
+// 變更股票面額恢復買賣參考價格).
+var parValueChangeHeaderAliases = map[string]string{
+	"恢復買賣日期":    "Date",
+	"股票代號":      "Code",
+	"名稱":        "Name",
+	"停止買賣前收盤價格": "PrevClose",
+	"恢復買賣參考價":   "RefPrice",
+}
+
+// capitalReductionHeaderAliases maps TWSE's capital reduction table (TWTAUU,
+// 股票減資恢復買賣參考價格). Its 除權參考價 column is not read: when a reduction
+// and an ex-rights event resume together, 恢復買賣參考價 is the price trading
+// resumes from, as its 開盤競價基準 shows.
+var capitalReductionHeaderAliases = parValueChangeHeaderAliases
+
+// splitKind maps TWTCAU's 分割(反分割) column to a stable English label,
+// passing anything unknown through as exRightsKind does.
+func splitKind(value string) string {
+	switch strings.TrimSpace(value) {
+	case "分割":
+		return "split"
+	case "反分割":
+		return "reverse split"
+	default:
+		return strings.TrimSpace(value)
+	}
+}
+
 // exRightsKind maps the exchange's 權/息 column to a stable English label.
 // Anything the exchange has not published before is passed through as-is
 // rather than silently folded into one of the known kinds.

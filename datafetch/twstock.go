@@ -500,8 +500,68 @@ func (t *TWStockClient) ExRightsContext(ctx context.Context, from, to time.Time,
 }
 
 func (t *TWStockClient) exRightsRows(ctx context.Context, from, to time.Time) ([]exRightsRecord, error) {
+	return t.actionRows(ctx, exRightsSource, from, to)
+}
+
+// twseActionSource is one TWSE table of events that halt or re-price a
+// security and publish the close before the event with the reference price it
+// resumes at. Every such table has the same shape, so one reader serves them.
+type twseActionSource struct {
+	path     string
+	aliases  map[string]string
+	required []string
+	// kind labels a row; it is given the row's Kind cell, which is empty for
+	// a table without a Kind column.
+	kind func(string) string
+	// firstDate is the earliest start date the exchange accepts for the table;
+	// a range before it is asked from firstDate, because the exchange refuses
+	// the whole request otherwise. The zero value means no floor.
+	firstDate time.Time
+}
+
+var exRightsSource = twseActionSource{
+	path:     "/rwd/zh/exRight/TWT49U",
+	aliases:  exRightsHeaderAliases,
+	required: []string{"Date", "Code", "Name", "PrevClose", "RefPrice", "Distribution", "Kind"},
+	kind:     exRightsKind,
+}
+
+// adjustmentSources are every TWSE table whose events change the price a
+// share trades at without the holder gaining or losing value: ex-rights and
+// ex-dividend dates (TWT49U), ETF splits and reverse splits (TWTCAU), par value
+// changes (TWTB8U) and capital reductions (TWTAUU). DailyPricesAdjusted folds
+// all of them into its factor.
+var adjustmentSources = []twseActionSource{
+	exRightsSource,
+	{
+		path:     "/rwd/zh/split/TWTCAU",
+		aliases:  splitHeaderAliases,
+		required: []string{"Date", "Code", "Name", "PrevClose", "RefPrice", "Kind"},
+		kind:     splitKind,
+	},
+	{
+		path:     "/rwd/zh/change/TWTB8U",
+		aliases:  parValueChangeHeaderAliases,
+		required: []string{"Date", "Code", "Name", "PrevClose", "RefPrice"},
+		kind:     func(string) string { return "par value change" },
+	},
+	{
+		path:     "/rwd/zh/reducation/TWTAUU",
+		aliases:  capitalReductionHeaderAliases,
+		required: []string{"Date", "Code", "Name", "PrevClose", "RefPrice"},
+		kind:     func(string) string { return "capital reduction" },
+		// The exchange answers 查詢開始日期小於100年1月1日 to an earlier start.
+		firstDate: time.Date(2011, time.January, 1, 0, 0, 0, 0, time.UTC),
+	},
+}
+
+func (t *TWStockClient) actionRows(ctx context.Context, source twseActionSource, from, to time.Time) ([]exRightsRecord, error) {
 	rows := make([]exRightsRecord, 0)
-	for start := from; !start.After(to); {
+	start := from
+	if start.Before(source.firstDate) {
+		start = source.firstDate
+	}
+	for !start.After(to) {
 		if err := contextErr(ctx); err != nil {
 			return nil, err
 		}
@@ -511,7 +571,7 @@ func (t *TWStockClient) exRightsRows(ctx context.Context, from, to time.Time) ([
 		if end.After(to) {
 			end = to
 		}
-		slice, err := t.exRightsSlice(ctx, start, end)
+		slice, err := t.actionSlice(ctx, source, start, end)
 		if err != nil {
 			return nil, err
 		}
@@ -522,19 +582,23 @@ func (t *TWStockClient) exRightsRows(ctx context.Context, from, to time.Time) ([
 		}
 		start = end.AddDate(0, 0, 1)
 	}
+	sortActions(rows)
+	return rows, nil
+}
+
+func sortActions(rows []exRightsRecord) {
 	sort.SliceStable(rows, func(i, j int) bool {
 		if !rows[i].date.Equal(rows[j].date) {
 			return rows[i].date.Before(rows[j].date)
 		}
 		return rows[i].code < rows[j].code
 	})
-	return rows, nil
 }
 
-func (t *TWStockClient) exRightsSlice(ctx context.Context, start, end time.Time) ([]exRightsRecord, error) {
+func (t *TWStockClient) actionSlice(ctx context.Context, source twseActionSource, start, end time.Time) ([]exRightsRecord, error) {
 	values := url.Values{"startDate": {start.Format("20060102")}, "endDate": {end.Format("20060102")}, "response": {"json"}}
 	var response twStockResponse
-	if err := t.doJSON(ctx, requestURL(t.twseBaseURL, "/rwd/zh/exRight/TWT49U", values), &response); err != nil {
+	if err := t.doJSON(ctx, requestURL(t.twseBaseURL, source.path, values), &response); err != nil {
 		if errors.Is(err, errTWStockNoData) {
 			return nil, nil
 		}
@@ -549,14 +613,14 @@ func (t *TWStockClient) exRightsSlice(ctx context.Context, start, end time.Time)
 	if len(response.Data) == 0 {
 		return nil, nil
 	}
-	indexes, err := mapHeaders(response.Fields, exRightsHeaderAliases, []string{"Date", "Code", "Name", "PrevClose", "RefPrice", "Distribution", "Kind"})
+	indexes, err := mapHeaders(response.Fields, source.aliases, source.required)
 	if err != nil {
 		return nil, err
 	}
-	return parseExRightsRows(response.Data, indexes)
+	return parseActionRows(response.Data, indexes, source.kind)
 }
 
-func parseExRightsRows(rows [][]string, indexes map[string]int) ([]exRightsRecord, error) {
+func parseActionRows(rows [][]string, indexes map[string]int, kind func(string) string) ([]exRightsRecord, error) {
 	result := make([]exRightsRecord, 0, len(rows))
 	for rowIndex, row := range rows {
 		date, err := parseROCDate(cell(row, indexes["Date"]))
@@ -565,18 +629,51 @@ func parseExRightsRows(rows [][]string, indexes map[string]int) ([]exRightsRecor
 		}
 		prevClose := parseFloat(cell(row, indexes["PrevClose"]))
 		refPrice := parseFloat(cell(row, indexes["RefPrice"]))
+		var distribution any
+		if index, ok := indexes["Distribution"]; ok {
+			distribution = parseFloat(cell(row, index))
+		}
+		kindCell := ""
+		if index, ok := indexes["Kind"]; ok {
+			kindCell = cell(row, index)
+		}
 		result = append(result, exRightsRecord{
 			date:         date,
 			code:         strings.TrimSpace(cell(row, indexes["Code"])),
 			name:         strings.TrimSpace(cell(row, indexes["Name"])),
-			kind:         exRightsKind(cell(row, indexes["Kind"])),
+			kind:         kind(kindCell),
 			prevClose:    prevClose,
 			refPrice:     refPrice,
-			distribution: parseFloat(cell(row, indexes["Distribution"])),
+			distribution: distribution,
 			adjFactor:    adjustmentFactor(prevClose, refPrice),
 		})
 	}
 	return result, nil
+}
+
+// adjustmentEvents returns every event of adjustmentSources in [from, to],
+// sorted by date then code. The capital reduction table lists a reduction
+// once per announcement, so the same event can appear twice (3536 on
+// 2015-03-20); each event is kept once, or its factor would be applied twice.
+func (t *TWStockClient) adjustmentEvents(ctx context.Context, from, to time.Time) ([]exRightsRecord, error) {
+	all := make([]exRightsRecord, 0)
+	seen := make(map[string]bool)
+	for _, source := range adjustmentSources {
+		rows, err := t.actionRows(ctx, source, from, to)
+		if err != nil {
+			return nil, err
+		}
+		for _, row := range rows {
+			key := fmt.Sprintf("%s|%s|%s|%v|%v", row.date.Format("20060102"), row.code, row.kind, row.prevClose, row.refPrice)
+			if seen[key] {
+				continue
+			}
+			seen[key] = true
+			all = append(all, row)
+		}
+	}
+	sortActions(all)
+	return all, nil
 }
 
 func adjustmentFactor(prevClose, refPrice any) any {
@@ -643,7 +740,7 @@ func (t *TWStockClient) DailyPricesAdjustedContext(ctx context.Context, code str
 			return nil, errTPExExRightsUnsupported
 		}
 	}
-	events, err := t.exRightsRows(ctx, normalizeDate(from), normalizeDate(to))
+	events, err := t.adjustmentEvents(ctx, normalizeDate(from), normalizeDate(to))
 	if err != nil {
 		return nil, err
 	}
