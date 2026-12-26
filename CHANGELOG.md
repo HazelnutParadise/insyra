@@ -17,6 +17,10 @@ v0.3.0 and everything before it is not repeated here — see [GitHub Releases](h
 
 - `TWStockClient.DailyPricesAdjusted` now adjusts for ETF splits and reverse splits, par value changes and capital reductions, read from TWSE's `TWTCAU`, `TWTB8U` and `TWTAUU` tables, not only for ex-rights and ex-dividend dates. Before, 0050's 2025-06-18 split showed as a 75% drop in `AdjClose`; now the series is continuous ([#765](https://github.com/HazelnutParadise/insyra/issues/765)).
 
+### `quant/ta`
+
+- `ta.MFI` no longer counts an unchanged typical price as a move when `(high + low + close) / 3` rounds differently for the same total, and `ta.StochRSI` no longer jumps between 0 and 100 while the price stands still. Both treat a difference within `1e-14 × (|a| + |b|)` as zero, TA-Lib's tolerance ([#770](https://github.com/HazelnutParadise/insyra/issues/770)).
+
 ## v0.3.6
 
 ### Core

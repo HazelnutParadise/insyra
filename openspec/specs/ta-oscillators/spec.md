@@ -2,9 +2,7 @@
 
 ## Purpose
 Oscillator and momentum indicators (CCI, momentum, rate of change, ultimate oscillator, stochastic RSI, AR/BR, CR, force index, Elder-ray) with TA-Lib's or the standard definitions.
-
 ## Requirements
-
 ### Requirement: Oscillators follow their definitions
 `ta.CCI`, `ta.Momentum`, `ta.ROC`, `ta.UltimateOscillator` and `ta.StochRSI` SHALL equal TA-Lib's CCI, MOM, ROC, ULTOSC and STOCHRSI, `ta.ROC` SHALL return a percentage, and `ta.StochRSI` SHALL smooth with the same KDOptions as `ta.KD`.
 
@@ -60,3 +58,11 @@ Each oscillator function SHALL return an error naming the row index for a missin
 #### Scenario: A flat short window
 - **WHEN** the price has not moved for the whole short window but has in the longer ones
 - **THEN** the value is 100 times (2 times the medium ratio plus the long ratio) over 7, and not NaN
+
+### Requirement: StochRSI counts a rounding-only RSI range as flat
+`ta.StochRSI` SHALL give 50 as the raw stochastic value of a window whose RSI high and low differ by no more than `1e-14 × (|high| + |low|)`, the same as a window whose RSI does not change.
+
+#### Scenario: The price stands still
+- **WHEN** the price moves for 60 rows and then repeats its last value for 40 rows, with n and stochN 14 and no smoothing
+- **THEN** every K from the first window that holds only flat rows is 50
+

@@ -17,6 +17,10 @@ English: [CHANGELOG.md](CHANGELOG.md)
 
 - `TWStockClient.DailyPricesAdjusted` 的還原股價現在也納入 ETF 分割與反分割、變更面額與減資（證交所 `TWTCAU`、`TWTB8U`、`TWTAUU` 表），不再只看除權息。之前 0050 在 2025-06-18 一拆四後 `AdjClose` 會像跌了 75%，現在前後連續（[#765](https://github.com/HazelnutParadise/insyra/issues/765)）。
 
+### `quant/ta`
+
+- `ta.MFI` 不再把典型價不變算成漲跌（同樣的總和換個順序加，`(high + low + close) / 3` 的最後一位可能不同），`ta.StochRSI` 在價格不動時也不再在 0 和 100 之間跳動。兩者都把差在 `1e-14 × (|a| + |b|)` 以內視為 0，與 TA-Lib 的容差相同（[#770](https://github.com/HazelnutParadise/insyra/issues/770)）。
+
 ## v0.3.6
 
 ### Core

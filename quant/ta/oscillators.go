@@ -183,7 +183,9 @@ func stochRSISegment(p []float64, n, stochN int, o KDOptions) (k, d []float64) {
 		switch {
 		case math.IsNaN(hi) || math.IsNaN(lo):
 			// a window of an undefined RSI (no gain and no loss) stays NaN
-		case hi == lo:
+		case isZeroScaled(hi-lo, math.Abs(hi)+math.Abs(lo)):
+			// The RSI of a flat price is constant except for its last digit,
+			// which would otherwise become the whole range of the window.
 			rsv[i] = 50
 		default:
 			rsv[i] = (rsi[i] - lo) / (hi - lo) * 100

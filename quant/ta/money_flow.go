@@ -38,7 +38,9 @@ func moneyFlowVolume(h, l, c, v []float64) []float64 {
 // MFI returns the money flow index over n rows (usually 14): an RSI of the
 // typical price (high + low + close) / 3 weighted by volume, from 0 to 100. A
 // window with no negative flow is 100 and one with no flow at all is NaN. The
-// first n rows are NaN.
+// first n rows are NaN. A typical price equal to the previous one up to
+// float64 rounding counts as unchanged, as in TA-Lib, so its flow goes to
+// neither side.
 func MFI(high, low, close, volume insyra.IDataList, n int) (*insyra.DataList, error) {
 	if err := checkPeriod("n", n, 1); err != nil {
 		return nil, err
@@ -55,10 +57,13 @@ func MFI(high, low, close, volume insyra.IDataList, n int) (*insyra.DataList, er
 	for i := n; i < len(c); i++ {
 		var pos, neg float64
 		for j := i - n + 1; j <= i; j++ {
-			switch flow := tp[j] * v[j]; {
-			case tp[j] > tp[j-1]:
+			diff := tp[j] - tp[j-1]
+			if isZeroScaled(diff, math.Abs(tp[j])+math.Abs(tp[j-1])) {
+				continue // unchanged: (h + l + c) / 3 can round differently for the same total
+			}
+			if flow := tp[j] * v[j]; diff > 0 {
 				pos += flow
-			case tp[j] < tp[j-1]:
+			} else {
 				neg += flow
 			}
 		}
