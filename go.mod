@@ -157,4 +157,5 @@ require (
 	gorm.io/driver/sqlite v1.6.0
 	gorm.io/gorm v1.31.2
 	modernc.org/sqlite v1.63.0
+	ta-lib.github.io/go v0.8.4
 )

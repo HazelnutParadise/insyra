@@ -60,3 +60,10 @@ Each oscillator function SHALL return an error naming the row index for a missin
 #### Scenario: A flat short window
 - **WHEN** the price has not moved for the whole short window but has in the longer ones
 - **THEN** the value is 100 times (2 times the medium ratio plus the long ratio) over 7, and not NaN
+
+### Requirement: A price that stands still leaves StochRSI at 50
+`ta.StochRSI` SHALL count a window in which the RSI differs only by rounding as 50, the value of a window without range.
+
+#### Scenario: A long halt
+- **WHEN** the price moves and then stays the same for 200 rows, with both windows 14
+- **THEN** the raw stochastic value is 50 on every row whose window holds only the unmoved RSI

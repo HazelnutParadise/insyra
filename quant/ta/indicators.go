@@ -5,17 +5,21 @@ import (
 	"fmt"
 	"math"
 
+	talib "ta-lib.github.io/go"
+
 	"github.com/HazelnutParadise/insyra"
 )
 
 // The indicators in this file follow the definitions of TA-Lib, the usual
-// reference, except KD, whose default is the recursive form used by Taiwanese
-// brokers' software (use KDMovingAverage for TA-Lib's STOCH): a window that is
-// not full is NaN, EMA starts from the simple average of its first n values,
-// and a standard deviation is the population one. Every returned list is named
-// after its line (SMA, MACD, Signal, Upper, K and so on), so it can be added to
-// a table as it is. They refuse a missing, non-numeric or non-finite value instead of
-// guessing, since a moving average over a hole is not the average of anything.
+// reference, whose Go module computes the averages, the bands, the true range
+// and the ATR. KD is the exception: its default is the recursive form used by
+// Taiwanese brokers' software (use KDMovingAverage for TA-Lib's STOCH). A window
+// that is not full is NaN, EMA starts from the simple average of its first n
+// values, and a standard deviation is the population one. Every returned list is
+// named after its line (SMA, MACD, Signal, Upper, K and so on), so it can be
+// added to a table as it is. They refuse a missing, non-numeric or non-finite
+// value instead of guessing, since a moving average over a hole is not the
+// average of anything.
 
 func nanSeries(n int) []float64 {
 	out := make([]float64, n)
@@ -40,41 +44,29 @@ func checkPeriod(name string, n, min int) error {
 	return nil
 }
 
-func smaOf(v []float64, n int) []float64 {
-	out := nanSeries(len(v))
-	var sum float64
-	for i, x := range v {
-		sum += x
-		if i >= n {
-			sum -= v[i-n]
-		}
-		if i >= n-1 {
-			out[i] = sum / float64(n)
-		}
-	}
-	return out
+func smaOf(v []float64, n int) ([]float64, error) {
+	return fromTALib(len(v), n-1, func(last int, out []float64) (talib.OutRange, error) {
+		return core.SMA(0, last, v, n, out)
+	})
 }
 
 // emaOf is the exponential average of v[from:], seeded with the simple average
 // of its first n values, which is where the first value appears. Rows before
 // that are NaN.
-func emaOf(v []float64, n, from int) []float64 {
+func emaOf(v []float64, n, from int) ([]float64, error) {
 	out := nanSeries(len(v))
 	if len(v)-from < n {
-		return out
+		return out, nil
 	}
-	var seed float64
-	for i := from; i < from+n; i++ {
-		seed += v[i]
+	v = v[from:]
+	ema, err := fromTALib(len(v), n-1, func(last int, out []float64) (talib.OutRange, error) {
+		return core.EMA(0, last, v, n, out)
+	})
+	if err != nil {
+		return nil, err
 	}
-	prev := seed / float64(n)
-	out[from+n-1] = prev
-	k := 2 / float64(n+1)
-	for i := from + n; i < len(v); i++ {
-		prev = (v[i]-prev)*k + prev
-		out[i] = prev
-	}
-	return out
+	copy(out[from:], ema)
+	return out, nil
 }
 
 // SMA returns the simple moving average of the last n prices. The first n-1
@@ -87,7 +79,11 @@ func SMA(prices insyra.IDataList, n int) (*insyra.DataList, error) {
 	if err != nil {
 		return nil, err
 	}
-	return listOfFloats("SMA", smaOf(p, n)), nil
+	sma, err := smaOf(p, n)
+	if err != nil {
+		return nil, err
+	}
+	return listOfFloats("SMA", sma), nil
 }
 
 // EMA returns the exponential moving average with weight 2/(n+1), started from
@@ -101,7 +97,11 @@ func EMA(prices insyra.IDataList, n int) (*insyra.DataList, error) {
 	if err != nil {
 		return nil, err
 	}
-	return listOfFloats("EMA", emaOf(p, n, 0)), nil
+	ema, err := emaOf(p, n, 0)
+	if err != nil {
+		return nil, err
+	}
+	return listOfFloats("EMA", ema), nil
 }
 
 // MACDResult holds the three lines of MACD.
@@ -134,15 +134,24 @@ func MACD(prices insyra.IDataList, fast, slow, signal int) (*MACDResult, error) 
 	if err != nil {
 		return nil, err
 	}
-	slowEMA := emaOf(p, slow, 0)
-	fastEMA := emaOf(p, fast, slow-fast)
+	slowEMA, err := emaOf(p, slow, 0)
+	if err != nil {
+		return nil, err
+	}
+	fastEMA, err := emaOf(p, fast, slow-fast)
+	if err != nil {
+		return nil, err
+	}
 	macd := nanSeries(len(p))
 	for i := range p {
 		if !math.IsNaN(slowEMA[i]) && !math.IsNaN(fastEMA[i]) {
 			macd[i] = fastEMA[i] - slowEMA[i]
 		}
 	}
-	sig := emaOf(macd, signal, slow-1)
+	sig, err := emaOf(macd, signal, slow-1)
+	if err != nil {
+		return nil, err
+	}
 	hist := nanSeries(len(p))
 	for i := range p {
 		if !math.IsNaN(sig[i]) {
@@ -174,16 +183,16 @@ func Bollinger(prices insyra.IDataList, n int, k float64) (*BollingerResult, err
 	if err != nil {
 		return nil, err
 	}
-	mid := smaOf(p, n)
-	up, lo := nanSeries(len(p)), nanSeries(len(p))
-	for i := n - 1; i < len(p); i++ {
-		var ss float64
-		for j := i - n + 1; j <= i; j++ {
-			d := p[j] - mid[i]
-			ss += d * d
+	up, mid, lo := nanSeries(len(p)), nanSeries(len(p)), nanSeries(len(p))
+	if len(p) >= n {
+		u, m, l := make([]float64, len(p)), make([]float64, len(p)), make([]float64, len(p))
+		r, err := core.BBANDS(0, len(p)-1, p, n, k, k, talib.MATypeSMA, u, m, l)
+		if err != nil {
+			return nil, fmt.Errorf("TA-Lib: %w", err)
 		}
-		sd := math.Sqrt(ss / float64(n))
-		up[i], lo[i] = mid[i]+k*sd, mid[i]-k*sd
+		copy(up[r.BegIdx:], u[:r.NBElement])
+		copy(mid[r.BegIdx:], m[:r.NBElement])
+		copy(lo[r.BegIdx:], l[:r.NBElement])
 	}
 	return &BollingerResult{listOfFloats("Upper", up), listOfFloats("Middle", mid), listOfFloats("Lower", lo)}, nil
 }
@@ -209,14 +218,6 @@ func barSeries(high, low, close insyra.IDataList) (h, l, c []float64, err error)
 	return
 }
 
-func trueRangeOf(h, l, c []float64) []float64 {
-	tr := nanSeries(len(h))
-	for i := 1; i < len(h); i++ {
-		tr[i] = math.Max(h[i]-l[i], math.Max(math.Abs(h[i]-c[i-1]), math.Abs(l[i]-c[i-1])))
-	}
-	return tr
-}
-
 // TrueRange returns Wilder's true range: the largest of the day's high minus
 // low and the distances from the previous close to the high and to the low.
 // Row 0, which has no previous close, is NaN.
@@ -225,7 +226,13 @@ func TrueRange(high, low, close insyra.IDataList) (*insyra.DataList, error) {
 	if err != nil {
 		return nil, err
 	}
-	return listOfFloats("TrueRange", trueRangeOf(h, l, c)), nil
+	tr, err := fromTALib(len(c), 1, func(last int, out []float64) (talib.OutRange, error) {
+		return core.TRANGE(0, last, h, l, c, out)
+	})
+	if err != nil {
+		return nil, err
+	}
+	return listOfFloats("TrueRange", tr), nil
 }
 
 // ATR returns Wilder's average true range over n rows: row n is the simple
@@ -239,28 +246,19 @@ func ATR(high, low, close insyra.IDataList, n int) (*insyra.DataList, error) {
 	if err != nil {
 		return nil, err
 	}
-	return listOfFloats("ATR", atrOf(h, l, c, n)), nil
+	atr, err := atrOf(h, l, c, n)
+	if err != nil {
+		return nil, err
+	}
+	return listOfFloats("ATR", atr), nil
 }
 
 // atrOf is Wilder's average true range of the bars h, l, c: row n is the mean of
 // the true ranges of rows 1 to n and each later row is smoothed with weight 1/n.
-func atrOf(h, l, c []float64, n int) []float64 {
-	tr := trueRangeOf(h, l, c)
-	out := nanSeries(len(h))
-	if len(h) <= n {
-		return out
-	}
-	var sum float64
-	for i := 1; i <= n; i++ {
-		sum += tr[i]
-	}
-	prev := sum / float64(n)
-	out[n] = prev
-	for i := n + 1; i < len(h); i++ {
-		prev = (prev*float64(n-1) + tr[i]) / float64(n)
-		out[i] = prev
-	}
-	return out
+func atrOf(h, l, c []float64, n int) ([]float64, error) {
+	return fromTALib(len(c), n, func(last int, out []float64) (talib.OutRange, error) {
+		return core.ATR(0, last, h, l, c, n, out)
+	})
 }
 
 // KDMethod chooses how the raw stochastic value is smoothed into K and D.
