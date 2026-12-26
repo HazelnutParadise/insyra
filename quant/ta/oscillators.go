@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"math"
 
+	talib "ta-lib.github.io/go"
+
 	"github.com/HazelnutParadise/insyra"
 )
 
@@ -21,22 +23,24 @@ func CCI(high, low, close insyra.IDataList, n int) (*insyra.DataList, error) {
 	if err != nil {
 		return nil, err
 	}
-	tp := make([]float64, len(c))
-	for i := range c {
-		tp[i] = (h[i] + l[i] + c[i]) / 3
+	if n == 1 { // one row never moves
+		return listOfFloats("CCI", nanSeries(len(c))), nil
 	}
-	mean := smaOf(tp, n)
-	out := nanSeries(len(c))
-	for i := n - 1; i < len(c); i++ {
-		var dev float64
-		lo, hi := tp[i], tp[i]
-		for j := i - n + 1; j <= i; j++ {
-			dev += math.Abs(tp[j] - mean[i])
-			lo, hi = math.Min(lo, tp[j]), math.Max(hi, tp[j])
+	out, err := fromTALib(len(c), n-1, func(last int, out []float64) (talib.OutRange, error) {
+		return core.CCI(0, last, h, l, c, n, out)
+	})
+	if err != nil {
+		return nil, err
+	}
+	still := 0 // rows in a row whose typical price equals the one before
+	for i := 1; i < len(c); i++ {
+		if unmoved(h[i]+l[i]+c[i], h[i-1]+l[i-1]+c[i-1]) {
+			still++
+		} else {
+			still = 0
 		}
-		// a window that does not move is undefined, whatever rounding left in the mean
-		if dev = dev / float64(n); dev != 0 && lo != hi {
-			out[i] = (tp[i] - mean[i]) / (0.015 * dev)
+		if still >= n-1 {
+			out[i] = math.NaN()
 		}
 	}
 	return listOfFloats("CCI", out), nil
@@ -162,7 +166,10 @@ func StochRSI(prices insyra.IDataList, n, stochN int, opts ...KDOptions) (*KDRes
 	}
 	k, d := nanSeries(len(p)), nanSeries(len(p))
 	for _, b := range segmentBounds(len(p), starts) {
-		sk, sd := stochRSISegment(p[b[0]:b[1]], n, stochN, o)
+		sk, sd, err := stochRSISegment(p[b[0]:b[1]], n, stochN, o)
+		if err != nil {
+			return nil, err
+		}
 		copy(k[b[0]:b[1]], sk)
 		copy(d[b[0]:b[1]], sd)
 	}
@@ -171,8 +178,11 @@ func StochRSI(prices insyra.IDataList, n, stochN int, opts ...KDOptions) (*KDRes
 
 // stochRSISegment is StochRSI over one data segment, with the settings of o
 // already checked.
-func stochRSISegment(p []float64, n, stochN int, o KDOptions) (k, d []float64) {
-	rsi := rsiRun(p, n, RSIWilder)
+func stochRSISegment(p []float64, n, stochN int, o KDOptions) (k, d []float64, err error) {
+	rsi, err := rsiRun(p, n, RSIWilder)
+	if err != nil {
+		return nil, nil, err
+	}
 	first := n + stochN - 1
 	rsv := nanSeries(len(p))
 	for i := first; i < len(p); i++ {
@@ -183,13 +193,14 @@ func stochRSISegment(p []float64, n, stochN int, o KDOptions) (k, d []float64) {
 		switch {
 		case math.IsNaN(hi) || math.IsNaN(lo):
 			// a window of an undefined RSI (no gain and no loss) stays NaN
-		case hi == lo:
+		case unmoved(hi, lo):
 			rsv[i] = 50
 		default:
 			rsv[i] = (rsi[i] - lo) / (hi - lo) * 100
 		}
 	}
-	return smoothStochastic(rsv, first, o)
+	k, d = smoothStochastic(rsv, first, o)
+	return k, d, nil
 }
 
 // ARBRResult holds the two sentiment indicators of the AR/BR pair.
@@ -380,7 +391,11 @@ func ForceIndex(close, volume insyra.IDataList, n int) (*insyra.DataList, error)
 	for i := 1; i < len(c); i++ {
 		raw[i] = (c[i] - c[i-1]) * v[i]
 	}
-	return listOfFloats("ForceIndex", emaOf(raw, n, 1)), nil
+	force, err := emaOf(raw, n, 1)
+	if err != nil {
+		return nil, err
+	}
+	return listOfFloats("ForceIndex", force), nil
 }
 
 // ElderRayResult holds the bull power and bear power.
@@ -401,7 +416,10 @@ func ElderRay(high, low, close insyra.IDataList, n int) (*ElderRayResult, error)
 	if err != nil {
 		return nil, err
 	}
-	ema := emaOf(c, n, 0)
+	ema, err := emaOf(c, n, 0)
+	if err != nil {
+		return nil, err
+	}
 	bull, bear := nanSeries(len(c)), nanSeries(len(c))
 	for i := range c {
 		if !math.IsNaN(ema[i]) {

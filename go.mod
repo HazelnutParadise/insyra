@@ -148,6 +148,7 @@ require (
 	gonum.org/v1/plot v0.17.0
 	google.golang.org/protobuf v1.36.12
 	modernc.org/sqlite v1.59.0
+	ta-lib.github.io/go v0.8.4
 )
 
 require go.opentelemetry.io/otel/log v1.47.0 // indirect

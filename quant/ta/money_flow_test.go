@@ -187,3 +187,58 @@ func TestMoneyFlowListsAreNamed(t *testing.T) {
 		}
 	}
 }
+
+// The typical price of the last two bars is the same, 30.6 / 3, but adding the
+// three prices in another order gives another float64. That is not a move.
+func TestMFICountsNoFlowWhenTheTypicalPriceStays(t *testing.T) {
+	hi, lo, cl := prices(10.0, 10.3, 10.4), prices(9.8, 10.1, 10.1), prices(9.9, 10.2, 10.1)
+	vo := prices(100, 100, 1e6)
+	for _, c := range []struct {
+		n    int
+		want float64
+	}{{1, math.NaN()}, {2, 100}} {
+		got, err := MFI(hi, lo, cl, vo, c.n)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if v := got.Data()[2].(float64); v != c.want && !(math.IsNaN(v) && math.IsNaN(c.want)) {
+			t.Errorf("MFI(%d) after an unchanged typical price = %v, want %v", c.n, v, c.want)
+		}
+	}
+	// the same with a fall before it: the unchanged bar must not add a rise
+	hi, lo, cl = prices(10.6, 10.3, 10.4), prices(10.4, 10.1, 10.1), prices(10.5, 10.2, 10.1)
+	got, err := MFI(hi, lo, cl, vo, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v := got.Data()[2].(float64); v != 0 {
+		t.Errorf("MFI(2) = %v, want 0: the only move is a fall", v)
+	}
+}
+
+func TestMFIWithoutFlowIsNaN(t *testing.T) {
+	nan := math.NaN()
+	for _, c := range []struct {
+		name          string
+		price, volume []float64
+		n             int
+		want          []float64
+	}{
+		{"one row", []float64{10, 11, 10, 10}, []float64{100, 100, 100, 100}, 1, []float64{nan, 100, 0, nan}},
+		{"a price that stops", []float64{10, 11, 11, 11, 12}, []float64{100, 100, 100, 100, 100}, 2, []float64{nan, nan, 100, nan, 100}},
+		{"no volume", []float64{10, 11, 12, 13}, []float64{100, 100, 0, 0}, 2, []float64{nan, nan, 100, nan}},
+		{"a price of zero", []float64{1, 0, 0, 0}, []float64{100, 100, 100, 100}, 2, []float64{nan, nan, nan, nan}},
+		{"one cent", []float64{10000.00, 10000.01, 10000.01}, []float64{100, 100, 100}, 2, []float64{nan, nan, 100}},
+	} {
+		p := prices(c.price...)
+		got, err := MFI(p, p, p, prices(c.volume...), c.n)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i, v := range floats(t, got) {
+			if v != c.want[i] && !(math.IsNaN(v) && math.IsNaN(c.want[i])) {
+				t.Errorf("%s: row %d = %v, want %v", c.name, i, v, c.want[i])
+			}
+		}
+	}
+}
