@@ -2,9 +2,7 @@
 
 ## Purpose
 Volume-based indicators (money flow index, accumulation/distribution, Chaikin, ease of movement, volume indexes, volume profile) with TA-Lib's or the standard definitions.
-
 ## Requirements
-
 ### Requirement: Money flow indicators follow their definitions
 `ta.MFI`, `ta.AccumulationDistribution` and `ta.ChaikinOscillator` SHALL equal TA-Lib's MFI, AD and ADOSC, and `ta.CMF` SHALL return the sum of the money flow volume over the sum of the volume over n rows.
 
@@ -46,3 +44,15 @@ Each function here SHALL return an error naming the row index for a missing, non
 #### Scenario: Negative volume
 - **WHEN** a volume is -1
 - **THEN** an error names its row index
+
+### Requirement: MFI treats an unchanged typical price as no move
+`ta.MFI` SHALL count a row whose typical price differs from the previous row's by no more than `1e-14 × (|tp| + |previous tp|)` as unchanged, and SHALL add its money flow to neither side, as TA-Lib's MFI does.
+
+#### Scenario: The same total in another order
+- **WHEN** high, low and close are 10.3, 10.1, 10.2 on one row and 10.4, 10.1, 10.1 on the next, and the only other move in the window is a fall
+- **THEN** MFI is 0
+
+#### Scenario: Prices in cents
+- **WHEN** high, low and close are whole cents
+- **THEN** MFI equals the value computed by comparing the integer sums high + low + close
+

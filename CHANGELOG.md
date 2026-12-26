@@ -8,6 +8,12 @@ v0.3.0 and everything before it is not repeated here — see [GitHub Releases](h
 
 ## Unreleased
 
+### `quant/ta`
+
+- `ta.MFI` no longer counts an unchanged typical price as a move when `(high + low + close) / 3` rounds differently for the same total, and `ta.StochRSI` no longer jumps between 0 and 100 while the price stands still. Both treat a difference within `1e-14 × (|a| + |b|)` as zero, TA-Lib's tolerance ([#770](https://github.com/HazelnutParadise/insyra/issues/770)).
+
+## v0.3.6
+
 ### Core
 - **BREAKING**: `DataList` numeric transforms no longer rewrite part of a list before failing, and no longer read an unreadable cell as `0`. `Normalize`, `Standardize` and `ClearOutliers` scan the whole list first; a cell that is neither numeric, `nil`, nor `NaN` sets `Err()` (naming the row) and leaves every cell as it was, where previously `[1, "x", 3].Normalize()` returned `nil` after overwriting the first cell with `0`. `nil` and `NaN` cells pass through unchanged and are excluded from the mean, standard deviation, min, and max the transform uses, so `ClearOutliers` on a list with blanks now checks every numeric cell instead of stopping at the first blank. `Rank`, `ExponentialSmoothing`, `DoubleExponentialSmoothing`, and the six `*Interpolation` methods stop reading through `ToF64Slice`: `Rank` gives `nil`/`NaN` cells a `NaN` rank without consuming a rank position and fails on any other non-numeric cell (`[3, "b", 1].Rank()` used to rank `"b"` first as `0`); the smoothing and interpolation methods require a fully numeric series and fail otherwise. Results on fully numeric input are unchanged.
 - `DataTable` results no longer share memory with the table they came from: `Data()` and `ToMap()` return copies, and every `Filter*` result owns its columns and row names, so editing a filtered table no longer edits the source. `ChangeRowName` onto a name another row already has suffixes the renamed row instead of silently stripping the other row's name. `DropColsContainNumber`/`DropRowsContainNumber` now also drop a column or row holding a named numeric type such as `time.Duration`, or a decimal, which v0.3.3 kept. `ToCSV` writes `time.Time` cells as RFC 3339 so `ParseDates` reads them back. `AddColUsingCCL`, `EditColByIndexUsingCCL`, `EditColByNameUsingCCL` and `ExecuteCCL` return the receiver rather than `nil` after a recovered panic.

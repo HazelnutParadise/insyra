@@ -33,6 +33,17 @@ func listOfFloats(name string, v []float64) *insyra.DataList {
 	return insyra.NewDataList(out...).SetName(name)
 }
 
+// isZeroScaled reports whether x, a difference of two values whose absolute
+// values add up to scale, is zero up to the rounding of float64 arithmetic:
+// |x| <= 1e-14 * scale, about 90 units in the last place. It is TA-Lib's
+// TA_IS_ZERO_SCALED (src/ta_func/ta_utility.h), which TA-Lib's MFI and
+// stochastics use for the same purpose. Two typical prices or two RSI values
+// that are equal on paper can differ in their last digit, and comparing them
+// exactly would count that digit as a move.
+func isZeroScaled(x, scale float64) bool {
+	return math.Abs(x) <= 1e-14*scale
+}
+
 func checkPeriod(name string, n, min int) error {
 	if n < min {
 		return fmt.Errorf("%s must be at least %d, got %d", name, min, n)
