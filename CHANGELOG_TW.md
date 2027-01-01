@@ -17,6 +17,10 @@ English: [CHANGELOG.md](CHANGELOG.md)
 
 - `TWStockClient.DailyPricesAdjusted` 的還原股價現在也納入 ETF 分割與反分割、變更面額與減資（證交所 `TWTCAU`、`TWTB8U`、`TWTAUU` 表），不再只看除權息。之前 0050 在 2025-06-18 一拆四後 `AdjClose` 會像跌了 75%，現在前後連續（[#765](https://github.com/HazelnutParadise/insyra/issues/765)）。
 
+### `lpgen`
+
+- `ParseLingo`、`ParseLingoFile` 與已棄用的 LINGO 讀取函式，會把 `MAX = ...`、`MIN = ...`（等號兩側有空格，LINGO 手冊的寫法）讀成目標函數。以前這句會變成一條變數叫 `MAX` 的限制式，模型沒有目標函數也不報錯。`ParseLingo` 與 `ParseLingoFile` 另外會拒絕第二個目標函數，不再只留最後一個（[#774](https://github.com/HazelnutParadise/insyra/issues/774)）。
+
 ## v0.3.6
 
 ### Core

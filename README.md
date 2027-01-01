@@ -472,7 +472,7 @@ How a cell treats a decimal (it sorts by value, but `Mean` and `Sum` need it con
 | **[pd](/Docs/pd.md)** | Pandas-like `DataFrame` helpers built on `gpandas`, with `DataTable` conversion. |
 | **[datafetch](/Docs/datafetch.md)** | Easy data fetching: Google Maps store reviews, Yahoo Finance, Fugle market data, Taiwan reverse geocoding, and TWSE/TPEx stock data. |
 | **[lpgen](/Docs/lpgen.md)** | Generate linear programming (LP) models and export them as `.lp` files. |
-| **[lp](/Docs/lp.md)** | Fully automatic LP solver using [GLPK](https://www.gnu.org/software/glpk/). |
+| **[lp](/Docs/lp.md)** | Solve linear and mixed-integer programs with the pure-Go go-milp engine, nothing to install; [GLPK](https://www.gnu.org/software/glpk/) is optional. |
 | **[engine](/engine/README.md)** | Re-exports selected Insyra internals for reuse in other projects. |
 
 ## Advanced Usage

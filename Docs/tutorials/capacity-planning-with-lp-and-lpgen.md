@@ -9,8 +9,8 @@ You will build a model that:
 - defines production decision variables,
 - sets objective and constraints,
 - writes an LP file,
-- solves the LP model with GLPK backend,
-- reviews decision and meta tables,
+- solves the LP model with `lp.Solve` (the pure-Go go-milp engine by default, nothing to install),
+- reviews the solve status, the objective and the decision table,
 - exports optimization outputs.
 
 ## Prerequisites
@@ -64,19 +64,22 @@ model.GenerateLPFile("capacity_plan.lp")
 ## Step 3: Solve the LP model
 
 **Goal**  
-Get optimal decision variables and solver metadata.
+Get the optimal decision variables and the solve status.
 
 **Code**
 
 ```go
-solution, meta := lp.SolveModel(model, 30)
-if solution == nil || meta == nil {
-	log.Fatal("solver failed")
+solution, err := lp.Solve(model, lp.Options{TimeLimit: 30 * time.Second})
+if err != nil {
+	log.Fatal(err)
+}
+if solution.Status != lp.StatusOptimal {
+	log.Fatalf("no optimal plan: %v", solution.Status)
 }
 ```
 
 **Expected outcome**  
-Two DataTables are returned: solution table and meta table.
+`solution.Status` is optimal. An error means the model or the engine could not be used; an infeasible or unbounded model is a `Status` with a nil error. To solve with an installed GLPK instead, pass `lp.Options{Engine: lp.EngineGLPK}`.
 
 ## Step 4: Inspect optimization outputs
 
@@ -86,12 +89,13 @@ Understand selected quantities and objective result.
 **Code**
 
 ```go
-solution.ShowRange(20)
-meta.ShowRange(20)
+fmt.Println("objective:", solution.Objective)
+plan := solution.ToDataTable()
+plan.ShowRange(20)
 ```
 
 **Expected outcome**  
-You can see selected values for `x1`, `x2`, and objective diagnostics.
+The objective is 4650, and the table lists `x1` = 30 and `x2` = 45: both the machine and the labor hours are used up.
 
 ## Step 5: Add a business interpretation table
 
@@ -119,13 +123,12 @@ Persist LP outputs for downstream workflows.
 **Code**
 
 ```go
-_ = solution.ToCSV("capacity_solution.csv", false, true, false)
-_ = meta.ToCSV("capacity_meta.csv", false, true, false)
+_ = plan.ToCSV("capacity_solution.csv", false, true, false)
 _ = summary.ToCSV("capacity_summary.csv", false, true, false)
 ```
 
 **Expected outcome**  
-Three CSV files are generated for solver results and business summary.
+Two CSV files are generated: the decision values and the business summary.
 
 ## Complete runnable Go program
 
@@ -133,7 +136,9 @@ Three CSV files are generated for solver results and business summary.
 package main
 
 import (
+	"fmt"
 	"log"
+	"time"
 
 	"github.com/HazelnutParadise/insyra"
 	"github.com/HazelnutParadise/insyra/lp"
@@ -149,18 +154,23 @@ func main() {
 	model.AddBound("0 <= x2 <= 70")
 	model.GenerateLPFile("capacity_plan.lp")
 
-	solution, meta := lp.SolveModel(model, 30)
-	if solution == nil || meta == nil {
-		log.Fatal("solver failed")
+	solution, err := lp.Solve(model, lp.Options{TimeLimit: 30 * time.Second})
+	if err != nil {
+		log.Fatal(err)
 	}
+	if solution.Status != lp.StatusOptimal {
+		log.Fatalf("no optimal plan: %v", solution.Status)
+	}
+	fmt.Println("objective:", solution.Objective)
+	plan := solution.ToDataTable()
+	plan.ShowRange(20)
 
 	summary := insyra.NewDataTable(
 		insyra.NewDataList("Decision", "Description").SetName("Field"),
 		insyra.NewDataList("CapacityPlan", "Optimal production under labor/machine constraints").SetName("Value"),
 	)
 
-	_ = solution.ToCSV("capacity_solution.csv", false, true, false)
-	_ = meta.ToCSV("capacity_meta.csv", false, true, false)
+	_ = plan.ToCSV("capacity_solution.csv", false, true, false)
 	_ = summary.ToCSV("capacity_summary.csv", false, true, false)
 }
 ```
