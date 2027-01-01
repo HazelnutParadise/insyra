@@ -6,6 +6,7 @@
 
 - The objective is `MAX` or `MIN` in any case, then any spaces, then `=`, in every LINGO reader.
 - `ParseLingo` and `ParseLingoFile` refuse a second objective: the same manual says a model has at most one, and keeping the last one would drop the first silently.
+- `ParseLingo` and `ParseLingoFile` refuse a `*` that is not between a number and a variable. The clean-up turns every `*` into a space, so a typo such as `40*x+*y` was read as `40 x + y`; on 0.4 the same text is already an error.
 
 ## Impact
 

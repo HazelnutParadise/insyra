@@ -78,3 +78,18 @@ func normalizeSpaces(ss []string) []string {
 	}
 	return out
 }
+
+// The spelling without spaces must read, in the objective and in a relation,
+// and a stray '*' is an error rather than a space (#774).
+func TestParseLingoCompactSigns(t *testing.T) {
+	m, err := ParseLingo("MAX=40*x+50*y-2*z; x+2*y-z<=40; 4*x+3*y<=120; z>=-1e-5;")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m.ObjectiveType != "Maximize" || len(m.Constraints)+len(m.Bounds) != 3 {
+		t.Fatalf("read %+v", m)
+	}
+	if _, err := ParseLingo("MAX=40*x+*y;"); err == nil {
+		t.Fatal("a sign with no term after it was read as linear")
+	}
+}

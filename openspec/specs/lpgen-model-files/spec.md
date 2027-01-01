@@ -103,3 +103,10 @@ LINGO 的模型最多只有一個目標函數，`ParseLingo` 與 `ParseLingoFile
 - **WHEN** `ParseLingo("MAX = x; MIN = y; x + y <= 1;")`
 - **THEN** 回傳 nil 模型與指出第二個目標函數的錯誤
 
+### Requirement: The strict LINGO readers refuse a stray multiplication sign
+
+`ParseLingo` 與 `ParseLingoFile` SHALL 對不在數字與變數之間的 `*` 回傳 nil 模型與含行號和敘述的錯誤，而不是把它當成空白。
+
+#### Scenario: A typo with an extra star
+- **WHEN** `ParseLingo("MAX=40*x+*y;")`
+- **THEN** 回傳 nil 模型與錯誤，而不是讀成 `40 x + y`

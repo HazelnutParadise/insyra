@@ -19,7 +19,7 @@ v0.3.0 and everything before it is not repeated here — see [GitHub Releases](h
 
 ### `lpgen`
 
-- `ParseLingo`, `ParseLingoFile` and the deprecated LINGO readers read `MAX = ...` and `MIN = ...`, with spaces around `=` as LINGO's manual writes it, as the objective. Before, such a statement became a constraint on a variable named `MAX` and the model came back with no objective and no error. `ParseLingo` and `ParseLingoFile` now also refuse a second objective instead of keeping the last ([#774](https://github.com/HazelnutParadise/insyra/issues/774)).
+- `ParseLingo`, `ParseLingoFile` and the deprecated LINGO readers read `MAX = ...` and `MIN = ...`, with spaces around `=` as LINGO's manual writes it, as the objective. Before, such a statement became a constraint on a variable named `MAX` and the model came back with no objective and no error. `ParseLingo` and `ParseLingoFile` now also refuse a second objective instead of keeping the last, and a `*` that is not between a number and a variable (`40*x+*y`, which read as `40 x + y`) ([#774](https://github.com/HazelnutParadise/insyra/issues/774)).
 
 ## v0.3.6
 

@@ -193,7 +193,7 @@ func ParseLingo(model string) (*LPModel, error)
 func ParseLingoFile(path string) (*LPModel, error)
 ```
 
-These parsers return errors for unreadable input or statements they do not understand. They recognize `@BIN`, `@INT`, `@GIN`, `@FREE`, and `@BND` declarations. The objective is `MAX` or `MIN`, in any case, followed by `=` with or without spaces (`MAX = 40*x + 50*y;`, as LINGO's manual writes it). A model has at most one objective, so a second one is an error.
+These parsers return errors for unreadable input or statements they do not understand. They recognize `@BIN`, `@INT`, `@GIN`, `@FREE`, and `@BND` declarations. The objective is `MAX` or `MIN`, in any case, followed by `=` with or without spaces (`MAX = 40*x + 50*y;`, as LINGO's manual writes it). A model has at most one objective, so a second one is an error, and so is a `*` that is not between a number and a variable (`40*x+*y`).
 
 The legacy `ParseLingoModel_str` and `ParseLingoModel_txt` names remain available and continue ignoring statements they do not understand. They are deprecated; use `ParseLingo` and `ParseLingoFile` for error reporting.
 

@@ -73,6 +73,14 @@ func parseLingo(r io.Reader, strict bool) (*LPModel, error) {
 				if expr == "" {
 					continue
 				}
+				// A '*' is only read between a number and a variable. The
+				// clean-up below turns every '*' into a space, so a stray one,
+				// such as the typo in "40*x+*y", would silently become
+				// "40 x + y".
+				if !strings.HasPrefix(expr, "!") &&
+					strings.Contains(lingoCoefficientRe.ReplaceAllString(expr, ""), "*") {
+					return nil, fmt.Errorf("line %d: LINGO '*' is not between a number and a variable: %s", stmtLine, expr)
+				}
 				expr = lingoMultiplyRe.ReplaceAllString(expr, " ")
 				expr = lingoMissingSpaceRe.ReplaceAllString(expr, `$1 $2`)
 				expr = lingoSciNotationRe.ReplaceAllString(expr, `$1$2$3`)
@@ -491,8 +499,11 @@ func ParseLingoModel_txt(filePath string) *LPModel {
 
 // Compiled once: the parser rebuilt these five on every call.
 var (
-	lingoRowLabelRe     = regexp.MustCompile(`^\[\_\d+\]\s*`)
-	lingoMultiplyRe     = regexp.MustCompile(`\s*\*\s*`)
+	lingoRowLabelRe = regexp.MustCompile(`^\[\_\d+\]\s*`)
+	lingoMultiplyRe = regexp.MustCompile(`\s*\*\s*`)
+	// lingoCoefficientRe is a number times a variable, the one product a
+	// linear LINGO statement holds.
+	lingoCoefficientRe  = regexp.MustCompile(`(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?\s*\*\s*[A-Za-z_][A-Za-z0-9_]*`)
 	lingoSpaceRe        = regexp.MustCompile(`\s+`)
 	lingoMissingSpaceRe = regexp.MustCompile(`([a-zA-Z_0-9]+)([+-])`)
 	lingoSciNotationRe  = regexp.MustCompile(`(\d)([eE])\s*([+-]?\d+)`)
