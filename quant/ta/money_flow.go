@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"math"
 
+	talib "ta-lib.github.io/go"
+
 	"github.com/HazelnutParadise/insyra"
 )
 
@@ -47,23 +49,39 @@ func MFI(high, low, close, volume insyra.IDataList, n int) (*insyra.DataList, er
 	if err != nil {
 		return nil, err
 	}
-	tp := make([]float64, len(c))
-	for i := range c {
-		tp[i] = (h[i] + l[i] + c[i]) / 3
-	}
-	out := nanSeries(len(c))
-	for i := n; i < len(c); i++ {
-		var pos, neg float64
-		for j := i - n + 1; j <= i; j++ {
-			switch flow := tp[j] * v[j]; {
-			case tp[j] > tp[j-1]:
-				pos += flow
-			case tp[j] < tp[j-1]:
-				neg += flow
+	typical := func(i int) float64 { return h[i] + l[i] + c[i] }
+	flows := func(i int) bool { return typical(i)*v[i] != 0 && !unmoved(typical(i), typical(i-1)) }
+	if n == 1 { // TA-Lib's MFI starts at 2: one row is all rise or all fall
+		out := nanSeries(len(c))
+		for i := 1; i < len(c); i++ {
+			switch {
+			case !flows(i):
+			case typical(i) > typical(i-1):
+				out[i] = 100
+			default:
+				out[i] = 0
 			}
 		}
-		if pos+neg != 0 {
-			out[i] = 100 * pos / (pos + neg)
+		return listOfFloats("MFI", out), nil
+	}
+	if !talibTakes(len(c), n, talibMaxPeriod) {
+		return listOfFloats("MFI", plainMFI(h, l, c, v, n)), nil
+	}
+	out, err := fromTALib(len(c), n, func(last int, out []float64) (talib.OutRange, error) {
+		return core.MFI(0, last, h, l, c, v, n, out)
+	})
+	if err != nil {
+		return nil, err
+	}
+	quiet := 0 // rows in a row without a flow
+	for i := 1; i < len(c); i++ {
+		if flows(i) {
+			quiet = 0
+		} else {
+			quiet++
+		}
+		if quiet >= n {
+			out[i] = math.NaN()
 		}
 	}
 	return listOfFloats("MFI", out), nil
@@ -78,18 +96,20 @@ func AccumulationDistribution(high, low, close, volume insyra.IDataList) (*insyr
 	if err != nil {
 		return nil, err
 	}
-	return listOfFloats("AccumulationDistribution", adLine(h, l, c, v)), nil
+	ad, err := adLine(h, l, c, v)
+	if err != nil {
+		return nil, err
+	}
+	return listOfFloats("AccumulationDistribution", ad), nil
 }
 
-func adLine(h, l, c, v []float64) []float64 {
-	flow := moneyFlowVolume(h, l, c, v)
-	out := make([]float64, len(c))
-	var sum float64
-	for i, f := range flow {
-		sum += f
-		out[i] = sum
+func adLine(h, l, c, v []float64) ([]float64, error) {
+	if !talibTakes(len(c), 1, talibMaxPeriod) {
+		return plainAD(h, l, c, v), nil
 	}
-	return out
+	return fromTALib(len(c), 0, func(last int, out []float64) (talib.OutRange, error) {
+		return core.AD(0, last, h, l, c, v, out)
+	})
 }
 
 // CMF returns Chaikin money flow over n rows (usually 20): the sum of the money
@@ -132,7 +152,10 @@ func ChaikinOscillator(high, low, close, volume insyra.IDataList, fast, slow int
 	if err != nil {
 		return nil, err
 	}
-	ad := adLine(h, l, c, v)
+	ad, err := adLine(h, l, c, v)
+	if err != nil {
+		return nil, err
+	}
 	out := nanSeries(len(c))
 	if len(ad) == 0 {
 		return listOfFloats("ChaikinOscillator", out), nil

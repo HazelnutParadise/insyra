@@ -67,9 +67,18 @@ func TRIX(prices insyra.IDataList, n, signal int) (*TRIXResult, error) {
 	if err != nil {
 		return nil, err
 	}
-	e1 := emaOf(p, n, 0)
-	e2 := emaOf(e1, n, n-1)
-	e3 := emaOf(e2, n, 2*(n-1))
+	e1, err := emaOf(p, n, 0)
+	if err != nil {
+		return nil, err
+	}
+	e2, err := emaOf(e1, n, n-1)
+	if err != nil {
+		return nil, err
+	}
+	e3, err := emaOf(e2, n, 2*(n-1))
+	if err != nil {
+		return nil, err
+	}
 	trix := nanSeries(len(p))
 	for i := 1; i < len(p); i++ {
 		if !math.IsNaN(e3[i]) && !math.IsNaN(e3[i-1]) && e3[i-1] != 0 {

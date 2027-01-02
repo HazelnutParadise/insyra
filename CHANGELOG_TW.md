@@ -522,6 +522,9 @@ English: [CHANGELOG.md](CHANGELOG.md)
 - 新增 `ta.CandlePatterns`，標記十三種 K 線型態（十字星、錘子、吊人、倒錘子、流星、吞噬、孕線、貫穿線、烏雲罩頂、晨星與夜星、紅三兵、黑三鴉），每種一條有名字的清單，實體與影線比例可用選項調整（`LongShadowRatio` 是錘子或星線的長影線至少為實體的幾倍，`ShortShadowRatio` 是相反方向的影線，或紅三兵與黑三鴉的影線，要比參照短幾倍），並有 `CandleOptions.SegmentStarts`，每段資料各自計算，型態不會用到停牌或重新上市之前的 K 線；不設定時結果不變（[#481](https://github.com/HazelnutParadise/insyra/issues/481)）。
 - `ta.FilterRule(prices, threshold, opts...)` 是 Alexander 的濾嘴法則（Fama 與 Blume 1966）：從最近低點漲了 `threshold` 就買進，從最近高點跌了 `threshold` 就賣出或放空，回傳每列 1／0／-1 的部位，可直接交給 `quant.BacktestSignal`（[#499](https://github.com/HazelnutParadise/insyra/issues/499)）。
 - `ta.RegimeDurations(regimes, kind, prices, segmentStarts)` 把 `Regimes` 切出的行情整理成 `stats.KaplanMeier` 與 `stats.DiscreteTimeHazard` 要的持續期間與是否結束；每個分段最後一個轉折點之後尚未結束的那段，會以「尚未結束」補上，長度算到那段之後的最高或最低價（[#443](https://github.com/HazelnutParadise/insyra/issues/443)）。
+- `ta.MFI` 不再把典型價格沒有變動的列算成上漲或下跌：同樣的最高、最低、收盤價換個順序相加，可能得到不同的 `float64`，整列的資金流量因此被算到其中一邊。整個視窗都是這種列時，`ta.CCI` 依文件所述為 `NaN`。價格為負時，資金流量總和不為正的視窗為 0。
+- 視窗內的 RSI 只差在捨入誤差時（例如價格不動），`ta.StochRSI` 依文件所述以 50 計。以前會隨最後一位數在 0 與 100 之間跳動。
+- `ta.SMA`、`EMA`、`Bollinger`、`TrueRange`、`ATR`、`RSI`（Wilder）、`CCI`、`MFI` 與 `AccumulationDistribution`，以及以它們為基礎的指標，改由 [TA-Lib 的 Go 模組](https://pkg.go.dev/ta-lib.github.io/go)計算，該模組為純 Go，沒有其他相依套件。其他結果除捨入誤差外不變，因此收盤價恰好等於通道線時，`SuperTrend` 可能落在另一側。週期超過該模組的上限 100,000（`Bollinger` 為 10,000）時，仍由 insyra 自己計算，與以前相同。
 
 ### 容器映像
 
