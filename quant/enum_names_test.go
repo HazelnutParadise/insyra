@@ -31,6 +31,15 @@ func TestEnumsPrintTheirNames(t *testing.T) {
 		{AbnormalMarketAdjusted, "AbnormalMarketAdjusted"},
 		{AbnormalMarketModel, "AbnormalMarketModel"},
 		{AbnormalModel(99), "AbnormalModel(99)"},
+		{BothHitStopFirst, "BothHitStopFirst"},
+		{BothHitTargetFirst, "BothHitTargetFirst"},
+		{BothHitNearerFirst, "BothHitNearerFirst"},
+		{BothHitRule(99), "BothHitRule(99)"},
+		{ExitEndOfData, "ExitEndOfData"},
+		{ExitSignal, "ExitSignal"},
+		{ExitStopLoss, "ExitStopLoss"},
+		{ExitTakeProfit, "ExitTakeProfit"},
+		{ExitReason(99), "ExitReason(99)"},
 	}
 	for _, c := range cases {
 		if got := fmt.Sprint(c.got); got != c.want {

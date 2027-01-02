@@ -8,6 +8,27 @@ English: [CHANGELOG.md](CHANGELOG.md)
 
 ## Unreleased
 
+## v0.3.7
+
+### `quant`
+
+- `quant.BacktestBars(signal, open, high, low, close, opts...)` 用 OHLC K 棒回測部位訊號，停損與停利可以在 K 棒內出場。停損停利可設為進場價的比例（`StopLoss`、`TakeProfit`）、每列一個價位（`StopPrices`、`TargetPrices`，每列重新讀取，或用 `FixLevelsAtEntry` 固定在進場時的價位），或兩者都設，以先碰到的為準。開盤就跳空穿過價位時以開盤價成交，盤中碰到則以該價位成交。同一根 K 棒同時碰到兩者時由 `BothHit` 決定：先停損（預設，vectorbt 與 backtesting.py 的假設）、先停利，或照 TradingView 的規則，看最高價和最低價哪個離開盤價近就先走到哪邊。`WaitForNewSignal` 讓停損停利出場後保持空手，等訊號換邊或歸零才再進場。結果除了 `BacktestSignal` 的各欄，還有 `TradeLog`，列出每筆交易的進出場、`ExitReason` 與報酬。沒有碰到任何停損停利時，結果和 `BacktestSignal` 用收盤對收盤報酬算出的完全相同（[#762](https://github.com/HazelnutParadise/insyra/issues/762)）。
+- `quant.BacktestOptions.FundingRates` 每列收一筆持有成本，例如永續合約的資金費率：正數表示多單付、空單收，每列的成本是部位乘以費率。`BacktestSignal` 與 `BacktestBars` 都會用到；不設時結果和以前一樣（[#762](https://github.com/HazelnutParadise/insyra/issues/762)）。
+
+### `quant/ta`
+
+- `ta.MFI` 不再把典型價格沒有變動的列算成上漲或下跌：同樣的最高、最低、收盤價換個順序相加，可能得到不同的 `float64`，整列的資金流量因此被算到其中一邊。整個視窗都是這種列時，`ta.CCI` 依文件所述為 `NaN`。價格為負時，資金流量總和不為正的視窗為 0。
+- 視窗內的 RSI 只差在捨入誤差時（例如價格不動），`ta.StochRSI` 依文件所述以 50 計。以前會隨最後一位數在 0 與 100 之間跳動。
+- `ta.SMA`、`EMA`、`Bollinger`、`TrueRange`、`ATR`、`RSI`（Wilder）、`CCI`、`MFI` 與 `AccumulationDistribution`，以及以它們為基礎的指標，改由 [TA-Lib 的 Go 模組](https://pkg.go.dev/ta-lib.github.io/go)計算，該模組為純 Go，沒有其他相依套件。其他結果除捨入誤差外不變，因此收盤價恰好等於通道線時，`SuperTrend` 可能落在另一側。週期超過該模組的上限 100,000（`Bollinger` 為 10,000）時，仍由 insyra 自己計算，與以前相同。
+
+### `datafetch`
+
+- `TWStockClient.DailyPricesAdjusted` 的還原股價現在也納入 ETF 分割與反分割、變更面額與減資（證交所 `TWTCAU`、`TWTB8U`、`TWTAUU` 表），不再只看除權息。之前 0050 在 2025-06-18 一拆四後 `AdjClose` 會像跌了 75%，現在前後連續（[#765](https://github.com/HazelnutParadise/insyra/issues/765)）。
+
+### `lpgen`
+
+- `ParseLingo`、`ParseLingoFile` 與已棄用的 LINGO 讀取函式，會把 `MAX = ...`、`MIN = ...`（等號兩側有空格，LINGO 手冊的寫法）讀成目標函數。以前這句會變成一條變數叫 `MAX` 的限制式，模型沒有目標函數也不報錯。`ParseLingo` 與 `ParseLingoFile` 另外會拒絕第二個目標函數，不再只留最後一個，也會拒絕不在數字與變數之間的 `*`（`40*x+*y` 以前被讀成 `40 x + y`）（[#774](https://github.com/HazelnutParadise/insyra/issues/774)）。
+
 ## v0.3.6
 
 ### Core

@@ -65,3 +65,33 @@ func (m AbnormalModel) String() string {
 	}
 	return fmt.Sprintf("AbnormalModel(%d)", int(m))
 }
+
+// String returns the constant name of r, or BothHitRule(n) for a value that
+// is not one of the constants.
+func (r BothHitRule) String() string {
+	switch r {
+	case BothHitStopFirst:
+		return "BothHitStopFirst"
+	case BothHitTargetFirst:
+		return "BothHitTargetFirst"
+	case BothHitNearerFirst:
+		return "BothHitNearerFirst"
+	}
+	return fmt.Sprintf("BothHitRule(%d)", int(r))
+}
+
+// String returns the constant name of e, or ExitReason(n) for a value that is
+// not one of the constants.
+func (e ExitReason) String() string {
+	switch e {
+	case ExitEndOfData:
+		return "ExitEndOfData"
+	case ExitSignal:
+		return "ExitSignal"
+	case ExitStopLoss:
+		return "ExitStopLoss"
+	case ExitTakeProfit:
+		return "ExitTakeProfit"
+	}
+	return fmt.Sprintf("ExitReason(%d)", int(e))
+}

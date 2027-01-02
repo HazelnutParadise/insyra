@@ -69,6 +69,7 @@ Already a [Fugle](https://developer.fugle.tw) market data user? Bring your API k
 
 - **Stocks**: intraday quotes, candles, trades and volumes, historical candles over any range, price statistics, market-wide snapshots (movers and most active), technical indicators, dividends and other corporate actions, and ownership data (institutional trades, ETF holdings, director holdings, shareholding distribution).
 - **Futures and options**: intraday products, contracts, quotes and candles, plus historical candles and daily data.
+- **Live data**: `client.Stock.Stream()` and `client.FutOpt.Stream()` connect to Fugle's WebSocket and reconnect and resubscribe on their own after a drop.
 
 ```go
 client, err := datafetch.Fugle(datafetch.FugleConfig{APIKey: os.Getenv("FUGLE_API_KEY")})
@@ -78,7 +79,7 @@ bars, err := client.Stock.HistoricalCandles("2330", datafetch.FugleHistoricalCan
 bars.Show() // date, open, high, low, close, volume, ...
 ```
 
-Rate limits, plan errors and long ranges are handled for you. **[See the Fugle guide](/Docs/datafetch.md#fugle)**
+Rate limits, plan errors and long ranges are handled for you. The client is pure Go with no cgo, so `CGO_ENABLED=0` builds it for Linux, macOS and Windows. **[See the Fugle guide](/Docs/datafetch.md#fugle)**
 
 ## AI / Agent Skills
 
@@ -471,7 +472,7 @@ How a cell treats a decimal (it sorts by value, but `Mean` and `Sum` need it con
 | **[pd](/Docs/pd.md)** | Pandas-like `DataFrame` helpers built on `gpandas`, with `DataTable` conversion. |
 | **[datafetch](/Docs/datafetch.md)** | Easy data fetching: Google Maps store reviews, Yahoo Finance, Fugle market data, Taiwan reverse geocoding, and TWSE/TPEx stock data. |
 | **[lpgen](/Docs/lpgen.md)** | Generate linear programming (LP) models and export them as `.lp` files. |
-| **[lp](/Docs/lp.md)** | Fully automatic LP solver using [GLPK](https://www.gnu.org/software/glpk/). |
+| **[lp](/Docs/lp.md)** | Solve linear and mixed-integer programs with the pure-Go go-milp engine, nothing to install; [GLPK](https://www.gnu.org/software/glpk/) is optional. |
 | **[engine](/engine/README.md)** | Re-exports selected Insyra internals for reuse in other projects. |
 
 ## Advanced Usage

@@ -148,7 +148,9 @@ func TestNYTCancelsWhileQueued(t *testing.T) {
 	queuedCtx := &nytObservedContext{Context: ctx, observed: make(chan struct{})}
 	queuedResult := make(chan error, 1)
 	go func() {
-		_, err := client.ArchiveContext(queuedCtx, time.Now().Year(), 2)
+		// Last year's February: in January this year's is still in the
+		// future, which Archive refuses before the call is ever queued.
+		_, err := client.ArchiveContext(queuedCtx, time.Now().Year()-1, 2)
 		queuedResult <- err
 	}()
 	select {

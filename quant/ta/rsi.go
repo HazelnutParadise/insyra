@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"math"
 
+	talib "ta-lib.github.io/go"
+
 	"github.com/HazelnutParadise/insyra"
 )
 
@@ -138,7 +140,11 @@ func RSI(prices insyra.IDataList, n int, opts ...RSIOptions) (*insyra.DataList, 
 	}
 	out := make([]float64, len(values))
 	for _, seg := range segmentBounds(len(values), starts) {
-		copy(out[seg[0]:seg[1]], rsiSegment(values[seg[0]:seg[1]], missing[seg[0]:seg[1]], n, o))
+		rsi, err := rsiSegment(values[seg[0]:seg[1]], missing[seg[0]:seg[1]], n, o)
+		if err != nil {
+			return nil, err
+		}
+		copy(out[seg[0]:seg[1]], rsi)
 	}
 
 	result := make([]any, len(out))
@@ -149,7 +155,7 @@ func RSI(prices insyra.IDataList, n int, opts ...RSIOptions) (*insyra.DataList, 
 }
 
 // rsiSegment is RSI over one data segment, with the missing-price policy of o.
-func rsiSegment(values []float64, missing []bool, n int, o RSIOptions) []float64 {
+func rsiSegment(values []float64, missing []bool, n int, o RSIOptions) ([]float64, error) {
 	out := make([]float64, len(values))
 	for i := range out {
 		out[i] = math.NaN()
@@ -170,7 +176,11 @@ func rsiSegment(values []float64, missing []bool, n int, o RSIOptions) []float64
 					filled[i] = filled[i-1]
 				}
 			}
-			for i, r := range rsiRun(filled, n, o.Method) {
+			rsi, err := rsiRun(filled, n, o.Method)
+			if err != nil {
+				return nil, err
+			}
+			for i, r := range rsi {
 				if !missing[first+i] {
 					out[first+i] = r
 				}
@@ -188,59 +198,53 @@ func rsiSegment(values []float64, missing []bool, n int, o RSIOptions) []float64
 			for end < len(values) && !missing[end] {
 				end++
 			}
-			copy(out[start:end], rsiRun(values[start:end], n, o.Method))
+			rsi, err := rsiRun(values[start:end], n, o.Method)
+			if err != nil {
+				return nil, err
+			}
+			copy(out[start:end], rsi)
 			start = end
 		}
 	}
-	return out
+	return out, nil
 }
 
 // rsiRun computes RSI over one stretch of prices without gaps. The first n
 // values are NaN.
-func rsiRun(p []float64, n int, method RSIMethod) []float64 {
-	out := make([]float64, len(p))
-	for i := range out {
-		out[i] = math.NaN()
+func rsiRun(p []float64, n int, method RSIMethod) ([]float64, error) {
+	if method == RSIWilder && !talibTakes(len(p), n, talibMaxPeriod) {
+		return plainRSI(p, n), nil
 	}
-	if len(p) <= n {
-		return out
+	if method == RSIWilder && n > 1 { // over one change the two methods are the same
+		out, err := fromTALib(len(p), n, func(last int, out []float64) (talib.OutRange, error) {
+			return core.RSI(0, last, p, n, out)
+		})
+		if err != nil {
+			return nil, err
+		}
+		for i := 0; i < len(p) && p[i] == p[0]; i++ {
+			out[i] = math.NaN() // no gain and no loss yet
+		}
+		return out, nil
 	}
+	out := nanSeries(len(p))
 	gain := make([]float64, len(p))
 	loss := make([]float64, len(p))
 	for t := 1; t < len(p); t++ {
 		change := p[t] - p[t-1]
 		gain[t], loss[t] = math.Max(change, 0), math.Max(-change, 0)
 	}
-	fn := float64(n)
-	avgGain, avgLoss := 0.0, 0.0
-	for t := 1; t <= n; t++ {
-		avgGain += gain[t]
-		avgLoss += loss[t]
-	}
-	avgGain, avgLoss = avgGain/fn, avgLoss/fn
-	out[n] = rsiValue(avgGain, avgLoss)
-	for t := n + 1; t < len(p); t++ {
-		if method == RSIWilder {
-			avgGain = (avgGain*(fn-1) + gain[t]) / fn
-			avgLoss = (avgLoss*(fn-1) + loss[t]) / fn
-		} else {
-			// Summed afresh, since a running sum drifts and would leave a
-			// flat stretch with a tiny nonzero average.
-			avgGain, avgLoss = 0, 0
-			for i := t - n + 1; i <= t; i++ {
-				avgGain += gain[i]
-				avgLoss += loss[i]
-			}
-			avgGain, avgLoss = avgGain/fn, avgLoss/fn
+	for t := n; t < len(p); t++ {
+		// Summed afresh, since a running sum drifts and would leave a
+		// flat stretch with a tiny nonzero average.
+		var up, down float64
+		for i := t - n + 1; i <= t; i++ {
+			up += gain[i]
+			down += loss[i]
 		}
-		out[t] = rsiValue(avgGain, avgLoss)
+		if up+down != 0 {
+			out[t] = 100 * up / (up + down)
+		}
 	}
-	return out
-}
-
-func rsiValue(avgGain, avgLoss float64) float64 {
-	if avgGain+avgLoss == 0 {
-		return math.NaN()
-	}
-	return 100 * avgGain / (avgGain + avgLoss)
+	return out, nil
 }

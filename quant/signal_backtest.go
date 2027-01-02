@@ -26,6 +26,13 @@ type BacktestOptions struct {
 	// short) to 1 (fully long). The first row then pays to move from it to the
 	// first effective position.
 	InitialPosition float64
+	// FundingRates is a holding cost per row, such as a perpetual futures
+	// funding rate: positive means longs pay and shorts receive, and a row is
+	// charged position * rate. A row that spans several funding settlements
+	// takes their sum. Nil means 0. It may be combined with BorrowFee. For a
+	// perpetual, CashReturns should normally be nil: the cash leg models a spot
+	// short whose proceeds earn interest, which a perpetual does not have.
+	FundingRates insyra.IDataList
 }
 
 // BacktestResult is the result of BacktestSignal. All lists have one value per
@@ -50,8 +57,9 @@ type BacktestResult struct {
 // InitialPosition.
 //
 // The return of row t is position * assetReturn + (1 - position) * cashReturn,
-// less BorrowFee times the short position, and less BuyCost times the position
-// added and SellCost times the position removed at the start of that row. For a
+// less BorrowFee times the short position, less position * FundingRates[t],
+// and less BuyCost times the position added and SellCost times the position
+// removed at the start of that row. For a
 // short (position -1) this is -assetReturn + 2 * cashReturn: the capital and the
 // proceeds of the sale, held as collateral, both earn the cash return. Use total
 // returns, so that a dividend the short owes is already in assetReturn. Going from
@@ -65,22 +73,15 @@ func BacktestSignal(signal, assetReturns insyra.IDataList, opts ...BacktestOptio
 	if len(opts) == 1 {
 		o = opts[0]
 	}
-	for name, c := range map[string]float64{"BuyCost": o.BuyCost, "SellCost": o.SellCost, "BorrowFee": o.BorrowFee} {
-		if math.IsNaN(c) || c < 0 || c >= 1 {
-			return nil, fmt.Errorf("%s must be a fraction from 0 up to, not including, 1", name)
-		}
-	}
-	if math.IsNaN(o.InitialPosition) || o.InitialPosition < -1 || o.InitialPosition > 1 {
-		return nil, errors.New("InitialPosition must be from -1 to 1")
+	if err := checkBacktestOptions(o); err != nil {
+		return nil, err
 	}
 	sig, err := numericSeries(signal, "signal")
 	if err != nil {
 		return nil, err
 	}
-	for i, s := range sig {
-		if s < -1 || s > 1 {
-			return nil, fmt.Errorf("signal holds %v at row index %d; a position must be from -1 to 1", s, i)
-		}
+	if err := checkPositions(sig); err != nil {
+		return nil, err
 	}
 	asset, err := numericSeries(assetReturns, "assetReturns")
 	if err != nil {
@@ -89,14 +90,9 @@ func BacktestSignal(signal, assetReturns insyra.IDataList, opts ...BacktestOptio
 	if len(sig) != len(asset) {
 		return nil, fmt.Errorf("signal has %d rows and assetReturns has %d", len(sig), len(asset))
 	}
-	cash := make([]float64, len(asset))
-	if o.CashReturns != nil {
-		if cash, err = numericSeries(o.CashReturns, "CashReturns"); err != nil {
-			return nil, err
-		}
-		if len(cash) != len(asset) {
-			return nil, fmt.Errorf("CashReturns has %d rows and assetReturns has %d", len(cash), len(asset))
-		}
+	cash, funding, err := backtestSeries(o, len(asset), "assetReturns")
+	if err != nil {
+		return nil, err
 	}
 
 	net, pos, turn := make([]any, len(sig)), make([]any, len(sig)), make([]any, len(sig))
@@ -108,20 +104,12 @@ func BacktestSignal(signal, assetReturns insyra.IDataList, opts ...BacktestOptio
 			held = sig[t-1]
 		}
 		change := held - previous
-		cost := 0.0
-		if change > 0 {
-			cost = change * o.BuyCost
-		} else {
-			cost = -change * o.SellCost
-		}
+		cost := tradeCost(change, o)
 		if change != 0 {
 			res.Trades++
 		}
-		borrow := 0.0
-		if held < 0 {
-			borrow = -held * o.BorrowFee
-		}
-		net[t] = held*asset[t] + (1-held)*cash[t] - cost - borrow
+		borrow := borrowCost(held, o.BorrowFee)
+		net[t] = heldRowReturn(held, asset[t], cash[t], cost, borrow, funding, t)
 		pos[t] = held
 		turn[t] = math.Abs(change)
 		previous = held
@@ -130,4 +118,83 @@ func BacktestSignal(signal, assetReturns insyra.IDataList, opts ...BacktestOptio
 	res.Positions = insyra.NewDataList(pos...)
 	res.Turnover = insyra.NewDataList(turn...)
 	return res, nil
+}
+
+// checkBacktestOptions refuses costs and an initial position BacktestSignal
+// and BacktestBars cannot use.
+func checkBacktestOptions(o BacktestOptions) error {
+	for _, c := range []struct {
+		name  string
+		value float64
+	}{{"BuyCost", o.BuyCost}, {"SellCost", o.SellCost}, {"BorrowFee", o.BorrowFee}} {
+		if math.IsNaN(c.value) || c.value < 0 || c.value >= 1 {
+			return fmt.Errorf("%s must be a fraction from 0 up to, not including, 1", c.name)
+		}
+	}
+	if math.IsNaN(o.InitialPosition) || o.InitialPosition < -1 || o.InitialPosition > 1 {
+		return errors.New("InitialPosition must be from -1 to 1")
+	}
+	return nil
+}
+
+// checkPositions refuses a signal value outside [-1, 1].
+func checkPositions(sig []float64) error {
+	for i, s := range sig {
+		if s < -1 || s > 1 {
+			return fmt.Errorf("signal holds %v at row index %d; a position must be from -1 to 1", s, i)
+		}
+	}
+	return nil
+}
+
+// backtestSeries reads CashReturns (zeros when nil) and FundingRates (nil when
+// nil), each of n rows; ref names the list they are measured against.
+func backtestSeries(o BacktestOptions, n int, ref string) (cash, funding []float64, err error) {
+	cash = make([]float64, n)
+	if o.CashReturns != nil {
+		if cash, err = numericSeries(o.CashReturns, "CashReturns"); err != nil {
+			return nil, nil, err
+		}
+		if len(cash) != n {
+			return nil, nil, fmt.Errorf("CashReturns has %d rows and %s has %d", len(cash), ref, n)
+		}
+	}
+	if o.FundingRates != nil {
+		if funding, err = numericSeries(o.FundingRates, "FundingRates"); err != nil {
+			return nil, nil, err
+		}
+		if len(funding) != n {
+			return nil, nil, fmt.Errorf("FundingRates has %d rows and %s has %d", len(funding), ref, n)
+		}
+	}
+	return cash, funding, nil
+}
+
+// tradeCost is what moving the position by change costs: BuyCost per unit
+// added, SellCost per unit removed.
+func tradeCost(change float64, o BacktestOptions) float64 {
+	if change > 0 {
+		return change * o.BuyCost
+	}
+	return -change * o.SellCost
+}
+
+// borrowCost is the borrow fee of a row held at position held.
+func borrowCost(held, fee float64) float64 {
+	if held < 0 {
+		return -held * fee
+	}
+	return 0
+}
+
+// heldRowReturn is the return of a row held at one position throughout. It is
+// shared by BacktestSignal and BacktestBars so the two give the same bits.
+// Funding is subtracted only when it is set, so a backtest without it returns
+// what it did before FundingRates existed.
+func heldRowReturn(held, asset, cash, cost, borrow float64, funding []float64, t int) float64 {
+	r := held*asset + (1-held)*cash - cost - borrow
+	if funding != nil {
+		r -= held * funding[t]
+	}
+	return r
 }
