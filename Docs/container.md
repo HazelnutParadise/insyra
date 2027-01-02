@@ -3,21 +3,21 @@
 Every Insyra release publishes a container image with the `insyra` CLI of that release and a complete Go toolchain, so you can analyse data or run your own Go program without installing anything but Docker.
 
 ```bash
-docker run --rm -it -v "$PWD":/work ghcr.io/hazelnutparadise/insyra:0.3.6
+docker run --rm -it -v "$PWD":/work ghcr.io/hazelnutparadise/insyra:0.3.7
 ```
 
 The container starts in `/work`, which the command above maps to the current directory, and opens the `insyra` REPL. Any other command runs in its place:
 
 ```bash
-docker run --rm -v "$PWD":/work ghcr.io/hazelnutparadise/insyra:0.3.6 insyra run job.isr
-docker run --rm -v "$PWD":/work ghcr.io/hazelnutparadise/insyra:0.3.6 go run .
+docker run --rm -v "$PWD":/work ghcr.io/hazelnutparadise/insyra:0.3.7 insyra run job.isr
+docker run --rm -v "$PWD":/work ghcr.io/hazelnutparadise/insyra:0.3.7 go run .
 ```
 
 ## Tags
 
 | Tag | Points to |
 | --- | --- |
-| `0.3.6` | That release. It never changes. |
+| `0.3.7` | That release. It never changes. |
 | `0.3` | The highest stable release of the 0.3 line. |
 | `latest` | The highest stable release. |
 | `0.4.0-rc1` | A prerelease has only its own tag. |
@@ -47,10 +47,10 @@ Debian packages are installed at build time and not pinned to a version, because
 
 ```bash
 # NVIDIA
-docker run --rm -it --gpus all -v "$PWD":/work ghcr.io/hazelnutparadise/insyra:0.3.6
+docker run --rm -it --gpus all -v "$PWD":/work ghcr.io/hazelnutparadise/insyra:0.3.7
 
 # AMD or Intel
-docker run --rm -it --device /dev/dri -v "$PWD":/work ghcr.io/hazelnutparadise/insyra:0.3.6
+docker run --rm -it --device /dev/dri -v "$PWD":/work ghcr.io/hazelnutparadise/insyra:0.3.7
 ```
 
 Check what the container sees:
@@ -71,7 +71,7 @@ Without a GPU, `insyra accel devices` reports `no accel devices detected` and ev
 The container runs as root by default, so files it writes to `/work` belong to root on the host. Run it as your own user instead:
 
 ```bash
-docker run --rm -it --user "$(id -u):$(id -g)" -v "$PWD":/work ghcr.io/hazelnutparadise/insyra:0.3.6
+docker run --rm -it --user "$(id -u):$(id -g)" -v "$PWD":/work ghcr.io/hazelnutparadise/insyra:0.3.7
 ```
 
 With `--device /dev/dri`, also add the group that owns the render device, which differs between hosts:
@@ -89,5 +89,5 @@ docker run --rm -it \
   -v insyra-home:/home/insyra \
   -v insyra-gomod:/go/pkg/mod \
   -v "$PWD":/work \
-  ghcr.io/hazelnutparadise/insyra:0.3.6
+  ghcr.io/hazelnutparadise/insyra:0.3.7
 ```
