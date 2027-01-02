@@ -52,8 +52,14 @@ func Keltner(high, low, close insyra.IDataList, n, atrN int, k float64) (*Channe
 	if err != nil {
 		return nil, err
 	}
-	mid := emaOf(c, n, 0)
-	atr := atrOf(h, l, c, atrN)
+	mid, err := emaOf(c, n, 0)
+	if err != nil {
+		return nil, err
+	}
+	atr, err := atrOf(h, l, c, atrN)
+	if err != nil {
+		return nil, err
+	}
 	up, lo := nanSeries(len(c)), nanSeries(len(c))
 	for i := range c {
 		if !math.IsNaN(mid[i]) && !math.IsNaN(atr[i]) {
@@ -81,7 +87,14 @@ func KeltnerClassic(high, low, close insyra.IDataList, n int) (*ChannelResult, e
 		typical[i] = (h[i] + l[i] + c[i]) / 3
 		spread[i] = h[i] - l[i]
 	}
-	mid, width := smaOf(typical, n), smaOf(spread, n)
+	mid, err := smaOf(typical, n)
+	if err != nil {
+		return nil, err
+	}
+	width, err := smaOf(spread, n)
+	if err != nil {
+		return nil, err
+	}
 	up, lo := nanSeries(len(c)), nanSeries(len(c))
 	for i := range c {
 		if !math.IsNaN(mid[i]) {
@@ -137,7 +150,10 @@ func SuperTrend(high, low, close insyra.IDataList, n int, k float64) (*SuperTren
 	if err != nil {
 		return nil, err
 	}
-	atr := atrOf(h, l, c, n)
+	atr, err := atrOf(h, l, c, n)
+	if err != nil {
+		return nil, err
+	}
 	line, dir := nanSeries(len(c)), nanSeries(len(c))
 	var upper, lower, prevUpper, prevLower float64
 	prevDir := 0.0
@@ -276,7 +292,10 @@ func Chandelier(high, low, close insyra.IDataList, n int, k float64) (*Chandelie
 	if err != nil {
 		return nil, err
 	}
-	atr := atrOf(h, l, c, n)
+	atr, err := atrOf(h, l, c, n)
+	if err != nil {
+		return nil, err
+	}
 	long, short := nanSeries(len(c)), nanSeries(len(c))
 	for i := n; i < len(c); i++ {
 		hi, lw := h[i], l[i]

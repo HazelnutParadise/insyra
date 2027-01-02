@@ -200,3 +200,40 @@ func TestOscillatorListsAreNamed(t *testing.T) {
 		}
 	}
 }
+
+// While the price stands still the RSI stays where it was, so its window is flat
+// and the stochastic counts as 50, whatever the last digit of the RSI does.
+func TestStochRSIIsFiftyWhileThePriceStandsStill(t *testing.T) {
+	const n, stochN, still = 14, 14, 200
+	var p []float64
+	for i := 0; i < 60; i++ {
+		p = append(p, 50+float64(i*i%17)/10)
+	}
+	last := len(p) - 1
+	for i := 0; i < still; i++ {
+		p = append(p, p[last])
+	}
+	r, err := StochRSI(prices(p...), n, stochN, KDOptions{Method: KDMovingAverage, SlowK: 1, SlowD: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := last + stochN - 1; i < len(p); i++ {
+		if v := r.K.Data()[i].(float64); v != 50 {
+			t.Fatalf("K on row %d, %d rows after the last move, = %v, want 50", i, i-last, v)
+		}
+	}
+}
+
+// 30.6 / 3 on both rows, although the two sums differ in their last digit.
+func TestCCIUnmovedTypicalPriceIsNaN(t *testing.T) {
+	hi, lo, cl := prices(10.3, 10.4), prices(10.1, 10.1), prices(10.2, 10.1)
+	for _, n := range []int{1, 2} {
+		got, err := CCI(hi, lo, cl, n)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if v := floats(t, got)[1]; !math.IsNaN(v) {
+			t.Errorf("CCI(%d) = %v, want NaN", n, v)
+		}
+	}
+}
