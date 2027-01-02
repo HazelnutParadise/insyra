@@ -524,7 +524,7 @@ English: [CHANGELOG.md](CHANGELOG.md)
 - `ta.RegimeDurations(regimes, kind, prices, segmentStarts)` 把 `Regimes` 切出的行情整理成 `stats.KaplanMeier` 與 `stats.DiscreteTimeHazard` 要的持續期間與是否結束；每個分段最後一個轉折點之後尚未結束的那段，會以「尚未結束」補上，長度算到那段之後的最高或最低價（[#443](https://github.com/HazelnutParadise/insyra/issues/443)）。
 - `ta.MFI` 不再把典型價格沒有變動的列算成上漲或下跌：同樣的最高、最低、收盤價換個順序相加，可能得到不同的 `float64`，整列的資金流量因此被算到其中一邊。整個視窗都是這種列時，`ta.CCI` 依文件所述為 `NaN`。價格為負時，資金流量總和不為正的視窗為 0。
 - 視窗內的 RSI 只差在捨入誤差時（例如價格不動），`ta.StochRSI` 依文件所述以 50 計。以前會隨最後一位數在 0 與 100 之間跳動。
-- `ta.SMA`、`EMA`、`Bollinger`、`TrueRange`、`ATR`、`RSI`（Wilder）、`CCI`、`MFI` 與 `AccumulationDistribution`，以及以它們為基礎的指標，改由 [TA-Lib 的 Go 模組](https://pkg.go.dev/ta-lib.github.io/go)計算，該模組為純 Go，沒有其他相依套件。其他結果除捨入誤差外不變，因此收盤價恰好等於通道線時，`SuperTrend` 可能落在另一側。序列長度足以填滿視窗時，超過 100,000 的週期（`Bollinger` 為 10,000）會回傳錯誤。
+- `ta.SMA`、`EMA`、`Bollinger`、`TrueRange`、`ATR`、`RSI`（Wilder）、`CCI`、`MFI` 與 `AccumulationDistribution`，以及以它們為基礎的指標，改由 [TA-Lib 的 Go 模組](https://pkg.go.dev/ta-lib.github.io/go)計算，該模組為純 Go，沒有其他相依套件。其他結果除捨入誤差外不變，因此收盤價恰好等於通道線時，`SuperTrend` 可能落在另一側。週期超過該模組的上限 100,000（`Bollinger` 為 10,000）時，仍由 insyra 自己計算，與以前相同。
 
 ### 容器映像
 

@@ -11,6 +11,19 @@ import (
 // so every goroutine can share it.
 var core = talib.NewCore()
 
+// TA-Lib refuses a longer period than these. Its series end at index
+// talib.IndexMax.
+const (
+	talibMaxPeriod    = 100_000
+	talibMaxBollinger = 10_000
+)
+
+// talibTakes reports whether TA-Lib accepts a series of rows rows with the
+// period n. What it refuses is computed by the plain functions in plain.go.
+func talibTakes(rows, n, maxPeriod int) bool {
+	return n <= maxPeriod && rows <= talib.IndexMax+1
+}
+
 // fromTALib returns the line one TA-Lib function writes over rows rows, NaN
 // where TA-Lib has no value. lookback is how many rows come before the first
 // value; a series without more rows than that is all NaN, whatever the period.
