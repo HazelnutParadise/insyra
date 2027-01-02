@@ -285,6 +285,18 @@ Code traps that have already cost a fix once. Each line is the condition, then w
 
 Out-of-scope issues discovered during development, waiting for a decision. Delete an entry once it is resolved.
 
+### [2027-01-02] — `go-yfinance` held at v1.8.0
+- **Where**: `go.mod`, `github.com/wnjoon/go-yfinance`, reached through `datafetch`'s Yahoo Finance client
+- **What**: v1.9.0 changes what insyra returns, so it was left out of the 0.3.7 dependency refresh. The financial statements request many more rows (income statement 103 keys, balance sheet 149, cash flow 123) and fill rows Yahoo now leaves empty, the calendar, holder and option expiration dates are UTC instead of local time, and the calendar and insider-holder structs gain a field. The UTC dates fix option expirations a day early west of UTC. Neither version has a GitHub advisory.
+- **Suggestion**: take it as its own change with a changelog entry, checking the columns and dates of `Calendar`, the holder tables, `Options`, `OptionChain` and the three statements against v1.8.0. It also adds the earnings call that `YFTicker.Earnings` reports as unsupported.
+- **Status**: pending
+
+### [2027-01-02] — `go-runewidth` held at v0.0.31
+- **Where**: `go.mod`, `github.com/mattn/go-runewidth`, which lays out the columns `Show` and `String` print
+- **What**: v0.0.32 and later move from the Unicode 17 width tables to Unicode 18. Measured on 2027-01-02, `RuneWidth` differs between v0.0.31 and v0.0.34 for 1,030 code points, 990 of which are now two columns wide, so a table holding one is padded differently.
+- **Suggestion**: take it as its own change with a changelog line.
+- **Status**: pending
+
 ### [2026-11-29] — the rebalancing constraints reach neither MaximumSharpe nor the CLI
 - **Where**: `quant/portfolio_rebalance.go` `resolveRebalance`; `cli/commands/quant.go`, the `quant portfolio` command
 - **What**: #708 added costs, turnover, net, gross, long and short exposure and linear equalities to `OptimizePortfolio`. `MaximumSharpe` refuses them with an error, and the CLI command sets none of them. Linear inequalities other than those caps (a sector cap) are not expressible either.
@@ -299,7 +311,7 @@ Out-of-scope issues discovered during development, waiting for a decision. Delet
 
 ### [2026-11-29] — the gogpu modules held at the versions the GPU suites were run on
 - **Where**: `go.mod`, `github.com/gogpu/wgpu` v0.34.5, `github.com/gogpu/naga` v0.20.4, `github.com/gogpu/gputypes` v0.8.0, `github.com/gogpu/gpucontext` v0.31.3, `github.com/go-webgpu/goffi` v0.6.7 and `github.com/go-webgpu/webgpu` v0.5.5, reached through `accel`
-- **What**: the dependency refresh for 0.3.6 left them where they were. `gogpu/wgpu` v0.35 no longer has the package `hal/allbackends` that `accel/internal/wgpu` imports, so `go get -u ./...` fails, and v0.34.15, the newest v0.34, requires `naga` v0.21.12. Every device result is asserted bit for bit against the host on the M3 and the GT 1030, and the Vulkan fixes of 0.3.6 depend on `naga` v0.20.4, so a newer compiler or backend has to pass those suites on both machines before it ships. None of the six modules has a GitHub advisory.
+- **What**: the dependency refresh for 0.3.6 left them where they were. `gogpu/wgpu` v0.35 no longer has the package `hal/allbackends` that `accel/internal/wgpu` imports, so `go get -u ./...` fails, and v0.34.15, the newest v0.34, requires `naga` v0.21.12. Every device result is asserted bit for bit against the host on the M3 and the GT 1030, and the Vulkan fixes of 0.3.6 depend on `naga` v0.20.4, so a newer compiler or backend has to pass those suites on both machines before it ships. None of the six modules has a GitHub advisory. Held again for 0.3.7 on 2027-01-02, for the same reason.
 - **Suggestion**: take `wgpu` v0.34.15 with `naga` v0.21.12 first, run `INSYRA_ACCEL_GPU_TESTS=1 go test ./accel/... ./nn/...` on the M3 and on the GT 1030, then port `accel/internal/wgpu` to v0.35 as its own change.
 - **Status**: pending
 
@@ -335,7 +347,7 @@ Out-of-scope issues discovered during development, waiting for a decision. Delet
 
 ### [2026-10-10] — `chromedp` held at v0.16.0
 - **Where**: `go.mod`, `github.com/chromedp/chromedp` and the `cdproto` it requires, reached through `github.com/go-echarts/snapshot-chromedp` v0.0.5, which `plot.SavePNG` uses
-- **What**: v0.16.0 is the newest `chromedp` insyra can take. v0.17.0 through v0.19.1 declare `go 1.27`. v0.20.0 and v0.20.1 declare `go 1.25` but change `chromedp.Run`, `FullScreenshot` and the query options to a generic API, so `snapshot-chromedp` v0.0.5, its newest release, no longer compiles (`too many arguments in call to chromedp.Run`, `undefined: chromedp.ByQuery`). Measured on 2026-10-10: a bar chart saved through `plot.SavePNG` with `chromedp` v0.12.1 and with v0.16.0 produced byte-identical PNGs. Checked again on 2026-11-29 for the 0.3.6 refresh: `chromedp` v0.24.0 still does not compile with `snapshot-chromedp` v0.0.5, still its newest release.
+- **What**: v0.16.0 is the newest `chromedp` insyra can take. v0.17.0 through v0.19.1 declare `go 1.27`. v0.20.0 and v0.20.1 declare `go 1.25` but change `chromedp.Run`, `FullScreenshot` and the query options to a generic API, so `snapshot-chromedp` v0.0.5, its newest release, no longer compiles (`too many arguments in call to chromedp.Run`, `undefined: chromedp.ByQuery`). Measured on 2026-10-10: a bar chart saved through `plot.SavePNG` with `chromedp` v0.12.1 and with v0.16.0 produced byte-identical PNGs. Checked again on 2026-11-29 for the 0.3.6 refresh: `chromedp` v0.24.0 still does not compile with `snapshot-chromedp` v0.0.5, still its newest release. Checked again on 2027-01-02 for 0.3.7: the same with `chromedp` v0.25.0.
 - **Suggestion**: take `chromedp` v0.20 or later once `snapshot-chromedp` releases a version that compiles against it, and compare `plot.SavePNG` output before and after, as above.
 - **Status**: pending
 
