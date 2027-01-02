@@ -82,9 +82,11 @@ func parseLingo(r io.Reader) (*LPModel, error) {
 }
 
 func cleanLingoExpr(expr string) string {
-	expr = lingoSciNotationRe.ReplaceAllString(expr, "$1$2$3")
 	expr = lingoLinearMultiplyRe.ReplaceAllString(expr, "$1 $2")
 	expr = lingoMissingSpaceRe.ReplaceAllString(expr, "$1 $2")
+	// After the space before a sign, so "1e-5" split into "1e -5" is joined
+	// back; the other order left the exponent as a term of its own.
+	expr = lingoSciNotationRe.ReplaceAllString(expr, "$1$2$3")
 	return strings.TrimSpace(lingoSpaceRe.ReplaceAllString(expr, " "))
 }
 
@@ -102,9 +104,15 @@ func lingoStatement(model *LPModel, expr string, line int) error {
 	case strings.HasPrefix(expr, "!"):
 		// LINGO 註解，不是敘述。
 		return nil
-	case strings.HasPrefix(strings.ToUpper(expr), "MIN="), strings.HasPrefix(strings.ToUpper(expr), "MAX="):
-		if !lingoIsLinear(strings.TrimSpace(strings.SplitN(expr, "=", 2)[1])) {
+	case lingoIsObjective(expr):
+		_, objective, _ := lingoObjective(expr)
+		if !lingoIsLinear(objective) {
 			return fmt.Errorf("line %d: invalid linear objective: %s", line, expr)
+		}
+		// LINGO allows at most one objective; keeping the last would drop the
+		// first without a word.
+		if model.ObjectiveType != "" {
+			return fmt.Errorf("line %d: LINGO model has a second objective (a model has at most one): %s", line, expr)
 		}
 		lingoSetObjective(model, expr)
 	case strings.HasPrefix(strings.ToUpper(expr), "@BIN"), strings.HasPrefix(strings.ToUpper(expr), "@INT"),
@@ -152,7 +160,7 @@ func lingoStatement(model *LPModel, expr string, line int) error {
 }
 
 func lingoIsLinear(expr string) bool {
-	tokens := strings.Fields(expr)
+	tokens := lingoLinearTokens(expr)
 	if len(tokens) == 0 {
 		return false
 	}
@@ -185,6 +193,21 @@ func lingoIsLinear(expr string) bool {
 		return false
 	}
 	return !expectTerm
+}
+
+// lingoLinearTokens splits an expression into terms and signs. The clean-up
+// before it puts a space before a sign but not after, so "x+50 y" arrives as
+// "x +50 y"; a sign glued to the term after it is split off here.
+func lingoLinearTokens(expr string) []string {
+	var tokens []string
+	for _, field := range strings.Fields(expr) {
+		for len(field) > 1 && (field[0] == '+' || field[0] == '-') {
+			tokens = append(tokens, field[:1])
+			field = field[1:]
+		}
+		tokens = append(tokens, field)
+	}
+	return tokens
 }
 
 // lingoDeclaredName returns the variable a declaration such as "@BIN(X)"
@@ -247,13 +270,33 @@ func lingoIsNumber(s string) bool {
 	return false
 }
 
-// lingoSetObjective records a MIN= or MAX= statement's objective.
-func lingoSetObjective(model *LPModel, expr string) {
-	objType := "Minimize"
-	if strings.HasPrefix(strings.ToUpper(expr), "MAX=") {
+// lingoObjectiveRe matches a LINGO objective statement. LINGO's own manual
+// writes it with spaces around the '=' (MAX = 100 * STANDARD + 150 * TURBO;),
+// and the keyword is case-insensitive like the rest of LINGO.
+var lingoObjectiveRe = regexp.MustCompile(`(?i)^(MAX|MIN)\s*=(.*)$`)
+
+// lingoObjective reads an objective statement: the objective type, the
+// expression after '=', and whether expr is an objective at all.
+func lingoObjective(expr string) (objType, content string, ok bool) {
+	m := lingoObjectiveRe.FindStringSubmatch(expr)
+	if m == nil {
+		return "", "", false
+	}
+	objType = "Minimize"
+	if strings.EqualFold(m[1], "MAX") {
 		objType = "Maximize"
 	}
-	content := strings.TrimSpace(strings.SplitN(expr, "=", 2)[1])
+	return objType, strings.TrimSpace(m[2]), true
+}
+
+func lingoIsObjective(expr string) bool {
+	_, _, ok := lingoObjective(expr)
+	return ok
+}
+
+// lingoSetObjective records a MIN= or MAX= statement's objective.
+func lingoSetObjective(model *LPModel, expr string) {
+	objType, content, _ := lingoObjective(expr)
 	model.ObjectiveType = objType
 	model.Objective = content
 }

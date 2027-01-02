@@ -218,7 +218,7 @@ It reads these statements:
 
 | LINGO | Becomes |
 | --- | --- |
-| `MIN= ...` or `MAX= ...` | the objective |
+| `MIN= ...` or `MAX= ...`, in any case and with or without spaces around `=` (`MAX = 40*x + 50*y`, as LINGO's manual writes it) | the objective; a second one is an error, since a model has at most one |
 | a relation with one bare variable against numbers, such as `X >= 1` or `0 <= X <= 10` | a bound |
 | any other relation, such as `3 X + Y <= 10` | a constraint |
 | `@BIN(x)` | a binary variable |
