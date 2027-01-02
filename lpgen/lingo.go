@@ -73,6 +73,14 @@ func parseLingo(r io.Reader, strict bool) (*LPModel, error) {
 				if expr == "" {
 					continue
 				}
+				// A '*' is only read between a number and a variable. The
+				// clean-up below turns every '*' into a space, so a stray one,
+				// such as the typo in "40*x+*y", would silently become
+				// "40 x + y".
+				if !strings.HasPrefix(expr, "!") &&
+					strings.Contains(lingoCoefficientRe.ReplaceAllString(expr, ""), "*") {
+					return nil, fmt.Errorf("line %d: LINGO '*' is not between a number and a variable: %s", stmtLine, expr)
+				}
 				expr = lingoMultiplyRe.ReplaceAllString(expr, " ")
 				expr = lingoMissingSpaceRe.ReplaceAllString(expr, `$1 $2`)
 				expr = lingoSciNotationRe.ReplaceAllString(expr, `$1$2$3`)
@@ -124,7 +132,7 @@ func parseLingo(r io.Reader, strict bool) (*LPModel, error) {
 		}
 
 		// 判斷和處理目標函數
-		if strings.HasPrefix(strings.ToUpper(expr), "MIN=") || strings.HasPrefix(strings.ToUpper(expr), "MAX=") {
+		if lingoIsObjective(expr) {
 			lingoSetObjective(model, expr)
 		} else if strings.HasPrefix(strings.ToUpper(expr), "@BIN") {
 			// 處理 Binary 變數宣告
@@ -164,10 +172,15 @@ func lingoStrictStatement(model *LPModel, expr string, line int) error {
 	case strings.HasPrefix(expr, "!"):
 		// LINGO 註解，不是敘述。
 		return nil
-	case strings.HasPrefix(strings.ToUpper(expr), "MIN="), strings.HasPrefix(strings.ToUpper(expr), "MAX="):
-		objective := strings.TrimSpace(strings.SplitN(expr, "=", 2)[1])
+	case lingoIsObjective(expr):
+		_, objective, _ := lingoObjective(expr)
 		if !lingoIsLinearExpression(objective) {
 			return fmt.Errorf("line %d: LINGO objective is not a linear expression: %s", line, expr)
+		}
+		// LINGO allows at most one objective; keeping the last would drop the
+		// first without a word.
+		if model.ObjectiveType != "" {
+			return fmt.Errorf("line %d: LINGO model has a second objective (a model has at most one): %s", line, expr)
 		}
 		lingoSetObjective(model, expr)
 	case strings.HasPrefix(strings.ToUpper(expr), "@BIN"), strings.HasPrefix(strings.ToUpper(expr), "@INT"),
@@ -364,13 +377,33 @@ func lingoIsNumber(s string) bool {
 	return false
 }
 
-// lingoSetObjective records a MIN= or MAX= statement's objective.
-func lingoSetObjective(model *LPModel, expr string) {
-	objType := "Minimize"
-	if strings.HasPrefix(strings.ToUpper(expr), "MAX=") {
+// lingoObjectiveRe matches a LINGO objective statement. LINGO's own manual
+// writes it with spaces around the '=' (MAX = 100 * STANDARD + 150 * TURBO;),
+// and the keyword is case-insensitive like the rest of LINGO.
+var lingoObjectiveRe = regexp.MustCompile(`(?i)^(MAX|MIN)\s*=(.*)$`)
+
+// lingoObjective reads an objective statement: the objective type, the
+// expression after '=', and whether expr is an objective at all.
+func lingoObjective(expr string) (objType, content string, ok bool) {
+	m := lingoObjectiveRe.FindStringSubmatch(expr)
+	if m == nil {
+		return "", "", false
+	}
+	objType = "Minimize"
+	if strings.EqualFold(m[1], "MAX") {
 		objType = "Maximize"
 	}
-	content := strings.TrimSpace(strings.SplitN(expr, "=", 2)[1])
+	return objType, strings.TrimSpace(m[2]), true
+}
+
+func lingoIsObjective(expr string) bool {
+	_, _, ok := lingoObjective(expr)
+	return ok
+}
+
+// lingoSetObjective records a MIN= or MAX= statement's objective.
+func lingoSetObjective(model *LPModel, expr string) {
+	objType, content, _ := lingoObjective(expr)
 	model.ObjectiveType = objType
 	model.Objective = content
 }
@@ -466,8 +499,11 @@ func ParseLingoModel_txt(filePath string) *LPModel {
 
 // Compiled once: the parser rebuilt these five on every call.
 var (
-	lingoRowLabelRe     = regexp.MustCompile(`^\[\_\d+\]\s*`)
-	lingoMultiplyRe     = regexp.MustCompile(`\s*\*\s*`)
+	lingoRowLabelRe = regexp.MustCompile(`^\[\_\d+\]\s*`)
+	lingoMultiplyRe = regexp.MustCompile(`\s*\*\s*`)
+	// lingoCoefficientRe is a number times a variable, the one product a
+	// linear LINGO statement holds.
+	lingoCoefficientRe  = regexp.MustCompile(`(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?\s*\*\s*[A-Za-z_][A-Za-z0-9_]*`)
 	lingoSpaceRe        = regexp.MustCompile(`\s+`)
 	lingoMissingSpaceRe = regexp.MustCompile(`([a-zA-Z_0-9]+)([+-])`)
 	lingoSciNotationRe  = regexp.MustCompile(`(\d)([eE])\s*([+-]?\d+)`)
