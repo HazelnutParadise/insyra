@@ -355,7 +355,7 @@ func ATR(high, low, close insyra.IDataList, n int) (*insyra.DataList, error)
 func KD(high, low, close insyra.IDataList, n int, opts ...KDOptions) (*KDResult, error) // K, D
 ```
 
-They follow TA-Lib's definitions. The averages, the bands, the true range and the ATR are computed by [TA-Lib's Go module](https://pkg.go.dev/ta-lib.github.io/go), which refuses a period above 100,000 (10,000 for `Bollinger`), and the tests compare every one with TA-Lib on three seeded synthetic series (`quant/testdata/indicator_baseline.py` regenerates the values):
+They follow TA-Lib's definitions. The averages, the bands, the true range and the ATR are computed by [TA-Lib's Go module](https://pkg.go.dev/ta-lib.github.io/go), and from the same definitions here for a period above its limit of 100,000 (10,000 for `Bollinger`), and the tests compare every one with TA-Lib on three seeded synthetic series (`quant/testdata/indicator_baseline.py` regenerates the values):
 
 - A window that is not full is `NaN`, and the result has one row per price. Every returned list is named after its line (`SMA`, `MACD`, `Signal`, `Upper`, `K` and so on). A `NaN` is not accepted by the other `quant` functions that take a series, so drop the leading rows before passing an indicator on.
 - `EMA` has weight `2/(n+1)` and starts from the simple average of its first `n` values. `MACD` starts both EMAs on row `slow-1`, the fast one from the simple average of the `fast` prices ending there. TA-Lib leaves the MACD line (and K of the stochastic) empty until the signal line (D) exists; here they start earlier, and the values agree wherever both have one.
@@ -384,7 +384,7 @@ type RSIOptions struct {
 
 Relative strength index of a price series over `n` days, `100 * avgGain / (avgGain + avgLoss)`, in [0, 100]. The averages come from the day-to-day price changes:
 
-- `RSIWilder`: an exponential average of weight `1/n`, Wilder's original definition (1978) and the default of most software. It starts from the plain mean of the first `n` changes. TA-Lib's Go module computes it and refuses a period above 100,000.
+- `RSIWilder`: an exponential average of weight `1/n`, Wilder's original definition (1978) and the default of most software. It starts from the plain mean of the first `n` changes. TA-Lib's Go module computes it, up to its largest period of 100,000.
 - `RSISimple`: the plain mean of the last `n` changes, Cutler's version.
 
 The first `n` values, which lack `n` changes, are `NaN`. A stretch with no gain and no loss has no defined RSI and is `NaN`; gains only is 100 and losses only is 0. Wilder's RSI(14) on the closes of the StockCharts worked example is 70.53, 66.32, 66.55, 69.41, … and the tests pin those values.

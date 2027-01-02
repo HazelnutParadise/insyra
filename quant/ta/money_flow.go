@@ -64,6 +64,9 @@ func MFI(high, low, close, volume insyra.IDataList, n int) (*insyra.DataList, er
 		}
 		return listOfFloats("MFI", out), nil
 	}
+	if !talibTakes(len(c), n, talibMaxPeriod) {
+		return listOfFloats("MFI", plainMFI(h, l, c, v, n)), nil
+	}
 	out, err := fromTALib(len(c), n, func(last int, out []float64) (talib.OutRange, error) {
 		return core.MFI(0, last, h, l, c, v, n, out)
 	})
@@ -101,6 +104,9 @@ func AccumulationDistribution(high, low, close, volume insyra.IDataList) (*insyr
 }
 
 func adLine(h, l, c, v []float64) ([]float64, error) {
+	if !talibTakes(len(c), 1, talibMaxPeriod) {
+		return plainAD(h, l, c, v), nil
+	}
 	return fromTALib(len(c), 0, func(last int, out []float64) (talib.OutRange, error) {
 		return core.AD(0, last, h, l, c, v, out)
 	})

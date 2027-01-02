@@ -45,6 +45,9 @@ func checkPeriod(name string, n, min int) error {
 }
 
 func smaOf(v []float64, n int) ([]float64, error) {
+	if !talibTakes(len(v), n, talibMaxPeriod) {
+		return plainSMA(v, n), nil
+	}
 	return fromTALib(len(v), n-1, func(last int, out []float64) (talib.OutRange, error) {
 		return core.SMA(0, last, v, n, out)
 	})
@@ -59,6 +62,10 @@ func emaOf(v []float64, n, from int) ([]float64, error) {
 		return out, nil
 	}
 	v = v[from:]
+	if !talibTakes(len(v), n, talibMaxPeriod) {
+		copy(out[from:], plainEMA(v, n))
+		return out, nil
+	}
 	ema, err := fromTALib(len(v), n-1, func(last int, out []float64) (talib.OutRange, error) {
 		return core.EMA(0, last, v, n, out)
 	})
@@ -184,7 +191,9 @@ func Bollinger(prices insyra.IDataList, n int, k float64) (*BollingerResult, err
 		return nil, err
 	}
 	up, mid, lo := nanSeries(len(p)), nanSeries(len(p)), nanSeries(len(p))
-	if len(p) >= n {
+	if !talibTakes(len(p), n, talibMaxBollinger) {
+		up, mid, lo = plainBollinger(p, n, k)
+	} else if len(p) >= n {
 		u, m, l := make([]float64, len(p)), make([]float64, len(p)), make([]float64, len(p))
 		r, err := core.BBANDS(0, len(p)-1, p, n, k, k, talib.MATypeSMA, u, m, l)
 		if err != nil {
@@ -226,6 +235,9 @@ func TrueRange(high, low, close insyra.IDataList) (*insyra.DataList, error) {
 	if err != nil {
 		return nil, err
 	}
+	if !talibTakes(len(c), 1, talibMaxPeriod) {
+		return listOfFloats("TrueRange", plainTrueRange(h, l, c)), nil
+	}
 	tr, err := fromTALib(len(c), 1, func(last int, out []float64) (talib.OutRange, error) {
 		return core.TRANGE(0, last, h, l, c, out)
 	})
@@ -256,6 +268,9 @@ func ATR(high, low, close insyra.IDataList, n int) (*insyra.DataList, error) {
 // atrOf is Wilder's average true range of the bars h, l, c: row n is the mean of
 // the true ranges of rows 1 to n and each later row is smoothed with weight 1/n.
 func atrOf(h, l, c []float64, n int) ([]float64, error) {
+	if !talibTakes(len(c), n, talibMaxPeriod) {
+		return plainATR(h, l, c, n), nil
+	}
 	return fromTALib(len(c), n, func(last int, out []float64) (talib.OutRange, error) {
 		return core.ATR(0, last, h, l, c, n, out)
 	})

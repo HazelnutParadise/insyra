@@ -26,6 +26,9 @@ func CCI(high, low, close insyra.IDataList, n int) (*insyra.DataList, error) {
 	if n == 1 { // one row never moves
 		return listOfFloats("CCI", nanSeries(len(c))), nil
 	}
+	if !talibTakes(len(c), n, talibMaxPeriod) {
+		return listOfFloats("CCI", plainCCI(h, l, c, n)), nil
+	}
 	out, err := fromTALib(len(c), n-1, func(last int, out []float64) (talib.OutRange, error) {
 		return core.CCI(0, last, h, l, c, n, out)
 	})
