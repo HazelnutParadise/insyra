@@ -212,6 +212,9 @@ func rsiSegment(values []float64, missing []bool, n int, o RSIOptions) ([]float6
 // rsiRun computes RSI over one stretch of prices without gaps. The first n
 // values are NaN.
 func rsiRun(p []float64, n int, method RSIMethod) ([]float64, error) {
+	if method == RSIWilder && !talibTakes(len(p), n, talibMaxPeriod) {
+		return plainRSI(p, n), nil
+	}
 	if method == RSIWilder && n > 1 { // over one change the two methods are the same
 		out, err := fromTALib(len(p), n, func(last int, out []float64) (talib.OutRange, error) {
 			return core.RSI(0, last, p, n, out)
